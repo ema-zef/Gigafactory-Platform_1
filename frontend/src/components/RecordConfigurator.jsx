@@ -7,7 +7,7 @@ const SYSTEM = new Set(["id", "row_id", "seq", "owner_id", "is_sota", "read_only
 const label = key => key.replaceAll("_", " ").replace(/\b\w/g, c => c.toUpperCase());
 const numeric = col => /int|numeric|decimal|double|real|float/i.test(String(col.data_type || col.udt_name || ""));
 const errorText = e => { const d = e?.response?.data?.detail; return typeof d === "string" ? d : d ? JSON.stringify(d) : e.message || "Request failed"; };
-const unit = key => {
+const defaultUnit = key => {
   const n = key.toLowerCase();
   if (/%|percent|percentage/.test(n)) return "%";
   if (/eur_per_m2_h/.test(n)) return "€/m²/h";
@@ -27,7 +27,8 @@ const unit = key => {
 const clean = row => Object.fromEntries(Object.entries(row || {}).filter(([k]) => !SYSTEM.has(k)));
 const initial = () => ({});
 
-export default function RecordConfigurator({ endpoint, title, subtitle, groups, groupFor, nameFor, idField = "id", initialValues = initial, required = [], lockedFields = [], preferredId = "", onCreated, onSaved }) {
+export default function RecordConfigurator({ endpoint, title, subtitle, groups, groupFor, nameFor, idField = "id", initialValues = initial, required = [], lockedFields = [], preferredId = "", onCreated, onSaved, unitOverrides }) {
+  const unit = key => unitOverrides && Object.hasOwn(unitOverrides, key) ? unitOverrides[key] : defaultUnit(key);
   const [records, setRecords] = useState([]);
   const [columns, setColumns] = useState([]);
   const [selectedId, setSelectedId] = useState("");

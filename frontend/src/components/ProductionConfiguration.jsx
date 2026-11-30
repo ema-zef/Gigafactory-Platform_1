@@ -1,4 +1,5 @@
 import RecordConfigurator from "./RecordConfigurator";
+import { productionUnits } from "./productionUnits";
 
 const groups = [
   { id: "general", name: "General & Plant", description: "Plant identity and production scenario" },
@@ -17,6 +18,6 @@ function groupFor(key) {
 export default function ProductionConfigurationManager() {
   return <RecordConfigurator endpoint="production_configuration" title="Production Configurator"
     subtitle="Configure production schedules, output targets and operating assumptions."
-    groups={groups} groupFor={groupFor} idField="id"
+    groups={groups} groupFor={groupFor} idField="id" unitOverrides={productionUnits}
     nameFor={r => [r.plantcode || r.plant_code || r.plant || r.productioncode || r.production_code || r.name || `Production ${r.id}`, r.productcode || r.product_code].filter(Boolean).join(" · ")} />;
 }

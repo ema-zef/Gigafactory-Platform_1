@@ -56,6 +56,8 @@ def _reverse_route(steps, finished_output, unit, branch):
             "required_output": round(required_output, 6),
             "required_input": round(required_input, 6),
         })
+        if _step_value(step, "uncertainty_parameter") is not None:
+            results[-1]["uncertainty_step_id"] = _step_value(step, "id")
         required_output = required_input
     results.reverse()
     return results, required_output
@@ -310,8 +312,9 @@ def _calculate_legacy_material_flow(
             product, side, wet_slurry_input, collector_area_m2, materials
         )
         # Keep the original user-defined order within each branch.
-        by_id = {s["technology_id"]: s for s in mass_results + roll_results}
-        branch_results.extend(by_id[_step_value(s, "technology_id")] for s in steps)
+        # A technology can appear more than once in a route; retain each step's identity.
+        by_step = {id(s): result for s, result in (*zip(mass_steps, mass_results), *zip(roll_steps, roll_results))}
+        branch_results.extend(by_step[id(s)] for s in steps)
 
     # Cell-level materials currently use finished-cell demand, consistent with
     # the previous implementation. Move to each introduction step if waste

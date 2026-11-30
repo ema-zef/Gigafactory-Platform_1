@@ -4,6 +4,8 @@ import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, CartesianGrid, Toolti
 
 import "./ManufacturingRouteBuilder.css";
 import SimulationResultsPanel from "./SimulationResultsPanel";
+import { RouteUncertainty, UncertaintyResults } from "./RouteUncertainty.jsx";
+import { DEFAULT_UNCERTAINTY, eligibleParameter } from "./routeUncertainty";
 
 export default function ManufacturingRouteBuilder({ user }) {
     // Per-account, per-browser route drafts; never restore another account's draft.
@@ -134,6 +136,8 @@ async function loadProducts() {
 
     const [simulationResults, setSimulationResults] = useState([]);
     const [lastRunKey, setLastRunKey] = useState(null);
+    const [uncertaintyOptions, setUncertaintyOptions] = useState({...DEFAULT_UNCERTAINTY});
+    const [simulationRunning, setSimulationRunning] = useState(false);
     const [savedScenarios, setSavedScenarios] = useState([]);
     const [scenarioName, setScenarioName] = useState("");
     const [lineType, setLineType] = useState("Gigafactory");
@@ -171,6 +175,7 @@ async function loadProducts() {
             setCathodeSteps(restore(config.cathode_route));
             setAnodeSteps(restore(config.anode_route));
             setAssemblySteps(restore(config.assembly_route));
+            setUncertaintyOptions(config.uncertainty ? {enabled:true, ...config.uncertainty} : {...DEFAULT_UNCERTAINTY});
             setSimulationResults(data.result_json);
             // Loaded snapshots are viewable; rerun before saving them as a new scenario.
             setLastRunKey(null);
@@ -309,14 +314,20 @@ async function loadProducts() {
         setLastRunKey(null);
     };
 
+    const payloadSteps = steps => steps.map(step => {
+        const {uncertainty_parameter, ...rest} = step;
+        return {...rest, process_category: String(step.process_category ?? "").trim().toUpperCase(),
+            ...(uncertaintyOptions.enabled && uncertainty_parameter ? {uncertainty_parameter} : {})};
+    }).filter(step => (step.execution_mode && step.execution_mode !== "in_house") || step.equipment_id != null);
     const routePayload = () => ({
         plant_id: Number(selectedPlant),
         product_id: Number(selectedProduct),
         plant_code: plantOptions.find(p => p.id === Number(selectedPlant))?.code || '',
         product_code: productOptions.find(p => p.id === Number(selectedProduct))?.code || '', 
-        cathode_route: cathodeSteps.map(step => ({...step, process_category: String(step.process_category ?? "").trim().toUpperCase()})).filter(step => (step.execution_mode && step.execution_mode !== "in_house") || step.equipment_id != null),
-        anode_route: anodeSteps.map(step => ({...step, process_category: String(step.process_category ?? "").trim().toUpperCase()})).filter(step => (step.execution_mode && step.execution_mode !== "in_house") || step.equipment_id != null),
-        assembly_route: assemblySteps.map(step => ({...step, process_category: String(step.process_category ?? "").trim().toUpperCase()})).filter(step => (step.execution_mode && step.execution_mode !== "in_house") || step.equipment_id != null),
+        cathode_route: payloadSteps(cathodeSteps),
+        anode_route: payloadSteps(anodeSteps),
+        assembly_route: payloadSteps(assemblySteps),
+        ...(uncertaintyOptions.enabled ? {uncertainty:{iterations:uncertaintyOptions.iterations,seed:uncertaintyOptions.seed === "" ? 42 : uncertaintyOptions.seed}} : {}),
     });
 	
     const currentRouteKey = JSON.stringify(routePayload());
@@ -353,6 +364,10 @@ async function loadProducts() {
             JSON.parse(savedSimulation)
 	    );
 
+    try {
+        const saved = JSON.parse(storage.getItem("uncertaintyOptions"));
+        if (saved && typeof saved.enabled === "boolean") setUncertaintyOptions(saved);
+    } catch { /* Invalid older draft: keep deterministic defaults. */ }
     setIsLoaded(true);
    
 }, []);
@@ -436,6 +451,10 @@ useEffect(() => {
 
 }, [simulationResults, isLoaded]);
 
+useEffect(() => {
+    if (isLoaded) storage.setItem("uncertaintyOptions", JSON.stringify(uncertaintyOptions));
+}, [uncertaintyOptions, isLoaded]);
+
     /* =====================================================
        Helpers
     ===================================================== */
@@ -500,7 +519,7 @@ useEffect(() => {
 
     function updateField(index, field, value, steps, setSteps) {
         setSteps(steps.map((step, i) => i === index ? { ...step, [field]: value,
-            ...(field === "execution_mode" && value !== "in_house" ? { equipment_id: null, technology_id: null, environment: "none" } : {})
+            ...(field === "execution_mode" && value !== "in_house" ? { equipment_id: null, technology_id: null, environment: "none", uncertainty_parameter: null } : {})
         } : step));
     }
 
@@ -513,7 +532,7 @@ useEffect(() => {
     );
 
     if (!equipment) {
-        updateField(index, "equipment_id", null, steps, setSteps);
+        setSteps(steps.map((step,i) => i === index ? {...step,equipment_id:null,technology_id:null,uncertainty_parameter:null} : step));
         return;
     }
 
@@ -524,6 +543,7 @@ useEffect(() => {
         ...copy[index],
 
         equipment_id: equipment.id,
+        uncertainty_parameter: null,
 
         technology_id: equipment.id,
 
@@ -612,6 +632,7 @@ function resetRoute() {
     setSimulationResults([]);
     setLastRunKey(null);
     setComparison(null);
+    setUncertaintyOptions({...DEFAULT_UNCERTAINTY});
 	
 	storage.removeItem("selectedPlant");
     storage.removeItem("selectedProduct");
@@ -623,6 +644,7 @@ function resetRoute() {
 }
 
 async function handleRunSimulation() {
+    if (simulationRunning) return;
     const runKey = currentRouteKey;
     setLastRunKey(null);
 
@@ -637,6 +659,19 @@ async function handleRunSimulation() {
     }
 
     const payload = routePayload();
+    if (payload.uncertainty) {
+        const selected = [payload.cathode_route,payload.anode_route,payload.assembly_route].flat().filter(step=>step.uncertainty_parameter);
+        if (!selected.length) { alert("Select at least one eligible process step for uncertainty analysis."); return; }
+        if (!Number.isInteger(payload.uncertainty.seed) || payload.uncertainty.seed < 0 || payload.uncertainty.seed > 4294967295) {
+            alert("Random seed must be a whole number between 0 and 4294967295."); return;
+        }
+        for (const step of selected) {
+            const parameter = eligibleParameter(equipmentOptions.find(e=>String(e.id)===String(step.equipment_id ?? step.technology_id)));
+            if (!parameter?.valid || parameter.kind !== step.uncertainty_parameter || step.execution_mode !== "in_house") {
+                alert(`${step.technology_name}: invalid or unavailable uncertainty range. Update the equipment bounds or deselect this step.`); return;
+            }
+        }
+    }
     for (const side of ["cathode", "anode"]) {
         const route = payload[`${side}_route`];
         if (route.length === 0) {
@@ -660,6 +695,7 @@ async function handleRunSimulation() {
 
     console.log(JSON.stringify(payload, null, 2));
 
+    setSimulationRunning(true);
     try {
 
         const response = await axios.post(
@@ -713,7 +749,7 @@ async function handleRunSimulation() {
 
         );
 
-    }
+    } finally { setSimulationRunning(false); }
 
 }
 
@@ -1145,8 +1181,9 @@ return (
         <button
             className="run-simulation-btn"
             onClick={handleRunSimulation}
+            disabled={simulationRunning}
         >
-            ▶ Run Simulation
+            {simulationRunning ? "Running simulation…" : "▶ Run Simulation"}
         </button>
 
     </div>
@@ -1186,6 +1223,11 @@ return (
 		</div>
 	</div>
 
+
+    <RouteUncertainty options={uncertaintyOptions} onOptions={setUncertaintyOptions} running={simulationRunning}
+        routes={{cathode:cathodeSteps,anode:anodeSteps,assembly:assemblySteps}} equipment={equipmentOptions}
+        onSelect={(branch,index,parameter)=>({cathode:setCathodeSteps,anode:setAnodeSteps,assembly:setAssemblySteps}[branch])(
+            previous=>previous.map((step,i)=>i===index?{...step,uncertainty_parameter:parameter}:step))} />
 
     {/* ==========================================
         MAIN PAGE LAYOUT
@@ -1272,6 +1314,7 @@ return (
         <SimulationResultsPanel
             simulationResults={simulationResults}
         />
+        <UncertaintyResults result={simulationResults?.uncertainty} />
         <section className="chart-card" style={{ marginTop: 16 }}>
             <h3>Saved Scenarios</h3>
             {savedScenarios.length === 0 && <p>No saved scenarios yet.</p>}

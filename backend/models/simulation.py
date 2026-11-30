@@ -2,6 +2,8 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 class RouteStep(BaseModel):
+    id: str | None = Field(default=None, max_length=100)
+    uncertainty_parameter: Literal["processing_time", "speed"] | None = None
     execution_mode: Literal["in_house", "outsourced", "purchased_intermediate"] = "in_house"
     technology_id: int | None = None
     technology_name: str = ""
@@ -21,6 +23,11 @@ class RouteStep(BaseModel):
         "mini_environment",
     ] = "none"
 
+class UncertaintyOptions(BaseModel):
+    iterations: int = Field(default=1000, ge=1, le=10000)
+    seed: int = Field(default=42, ge=0, le=4294967295)
+
+
 class SimulationRequest(BaseModel):
     plant_code: str
     product_code: str
@@ -30,3 +37,4 @@ class SimulationRequest(BaseModel):
     cathode_route: list[RouteStep] = Field(default_factory=list)
     anode_route: list[RouteStep] = Field(default_factory=list)
     assembly_route: list[RouteStep] = Field(default_factory=list)
+    uncertainty: UncertaintyOptions | None = None

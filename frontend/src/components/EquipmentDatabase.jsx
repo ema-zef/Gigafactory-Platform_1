@@ -1,4 +1,5 @@
 import RecordConfigurator from "./RecordConfigurator";
+import { equipmentUnits } from "./equipmentUnits";
 
 const groups = [
   { id: "general", name: "Equipment Identity", description: "Machine identity, manufacturer and description" },
@@ -19,6 +20,6 @@ function groupFor(key) {
 export default function EquipmentManager() {
   return <RecordConfigurator endpoint="equipment" title="Equipment Configurator"
     subtitle="Select equipment and configure process, capacity, utilities and costs."
-    groups={groups} groupFor={groupFor} idField="id"
+    groups={groups} groupFor={groupFor} idField="id" unitOverrides={equipmentUnits}
     nameFor={r => [r.technology_name || r.equipment_name || r.machine_name || r.name || r.process || `Equipment ${r.id}`, r.process && (r.technology_name || r.equipment_name || r.machine_name || r.name) ? r.process : null].filter(Boolean).join(" · ")} />;
 }

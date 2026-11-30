@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import axios from "axios";
 import { useNavigate } from "react-router-dom";
+import { productUnits } from "./productUnits";
 import "./ProductConfigurator.css";
 
 const API = import.meta.env.VITE_API_URL || "http://localhost:8000";
@@ -26,6 +27,7 @@ function sectionFor(name) {
   return "other";
 }
 function unitFor(name) {
+  if (Object.hasOwn(productUnits, name)) return productUnits[name];
   const n = name.toLowerCase();
   if (n.includes("w%") || n.endsWith("_percent") || n.endsWith("_percentage")) return "%";
   if (n.includes("kg_m2")) return "kg/m²";
