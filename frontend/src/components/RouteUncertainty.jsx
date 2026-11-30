@@ -1,5 +1,6 @@
 import "./RouteUncertainty.css";
 import { eligibleParameter } from "./routeUncertainty";
+import KpiUncertaintyCharts from "./KpiUncertaintyCharts";
 
 const fmt = value => value == null || value === "" ? "—" : Number(value).toLocaleString(undefined, {maximumFractionDigits: 6});
 
@@ -32,18 +33,14 @@ const metrics = {machines:"Number of machines",operators:"Operators",cost_per_ce
 
 export function UncertaintyResults({result}) {
     if (!result?.metrics) return null;
-    const histogram = result.cost_histogram || [];
-    const maxCount = Math.max(1,...histogram.map(b => b.count));
     const ranked = [...(result.steps || [])].sort((a,b) => Math.abs(b.cost_correlation ?? 0)-Math.abs(a.cost_correlation ?? 0));
     return <section className="chart-card uncertainty-panel"><h3>Monte Carlo uncertainty results</h3>
         <p>Uniform · {result.iterations.toLocaleString()} iterations · seed {result.seed}. P5–P95 is the central 90% simulated range.</p>
         {result.production_mode === "cell_equivalent_electrodes" && <p>Per-cell metrics refer to cell-equivalent electrode output, not finished cells.</p>}
+        <KpiUncertaintyCharts result={result} />
         <div className="uncertainty-table-wrap"><table className="uncertainty-table"><thead><tr><th>KPI</th><th>Deterministic</th><th>P5</th><th>P50</th><th>P95</th></tr></thead><tbody>
             {Object.entries(metrics).map(([key,title]) => { const m = result.metrics[key]; return m && <tr key={key}><th>{title}</th>{[m.deterministic,m.p5,m.p50,m.p95].map((v,i)=><td key={i}>{fmt(v)}</td>)}</tr>; })}
         </tbody></table></div>
-        {histogram.length > 0 && <><h4>Cost per cell distribution</h4><div className="uncertainty-histogram" role="img" aria-label="Histogram of simulated cost per cell">
-            {histogram.map((b,i)=><div key={i} style={{height:`${100*b.count/maxCount}%`}} title={`${fmt(b.min)}–${fmt(b.max)} €: ${b.count} iterations`} />)}
-        </div><div className="uncertainty-axis"><span>{fmt(histogram[0].min)} €</span><span>{fmt(histogram.at(-1).max)} €</span></div></>}
         <h4>Selected process steps</h4><div className="uncertainty-table-wrap"><table className="uncertainty-table"><thead><tr><th>Process</th><th>Sampled P50</th><th>Machines P5/P50/P95</th><th>Cost correlation</th></tr></thead><tbody>
             {ranked.map(s=><tr key={`${s.branch}:${s.step_id}`}><td>{s.branch} · {s.technology_name || s.process}</td><td>{fmt(s.sampled_parameter.p50)} {s.unit}</td><td>{[s.machines.p5,s.machines.p50,s.machines.p95].map(fmt).join(" / ")}</td><td>{fmt(s.cost_correlation)}</td></tr>)}
         </tbody></table></div><p>Correlation is a screening indicator, not a causal attribution.</p>

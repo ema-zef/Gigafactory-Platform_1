@@ -87,6 +87,14 @@ class UncertaintyTests(unittest.TestCase):
         self.assertNotEqual(summary, self.simulate(self.request(True, seed=43))['uncertainty'])
         self.assertEqual(summary['iterations'], 100)
         self.assertEqual(sum(b['count'] for b in summary['cost_histogram']), 100)
+        self.assertEqual(set(summary['histograms']), set(summary['metrics']))
+        self.assertEqual(summary['cost_histogram'], summary['histograms']['cost_per_cell'])
+        for key, metric in summary['metrics'].items():
+            self.assertEqual(sum(b['count'] for b in summary['histograms'][key]), 100)
+            self.assertEqual(metric['min'], summary['histograms'][key][0]['min'])
+            self.assertEqual(metric['max'], summary['histograms'][key][-1]['max'])
+            self.assertEqual(sorted(metric[q] for q in ('min','p5','p25','p50','p75','p95','max')),
+                             [metric[q] for q in ('min','p5','p25','p50','p75','p95','max')])
         self.assertEqual([x['step_id'] for x in summary['steps']], ['mix-a','coat'])
         for item in summary['steps']:
             self.assertGreaterEqual(item['sampled_parameter']['min'], item['minimum'])
@@ -102,6 +110,10 @@ class UncertaintyTests(unittest.TestCase):
         for metric in summary['metrics'].values():
             self.assertEqual(metric['p5'], metric['deterministic'])
             self.assertEqual(metric['p95'], metric['deterministic'])
+            self.assertEqual(metric['p25'], metric['p75'])
+        for bins in summary['histograms'].values():
+            self.assertEqual(len(bins), 1)
+            self.assertEqual(bins[0]['count'], 100)
 
     def test_invalid_bounds_and_unsupported_parameter_are_rejected(self):
         self.equipment[1]['processing_time_max'] = 1
@@ -125,6 +137,8 @@ class UncertaintyTests(unittest.TestCase):
 
     def test_statistics_and_bounds(self):
         self.assertEqual(summarize([1, 2, 3], discrete=True)['p95'], 3)
+        self.assertEqual(summarize([0, 10, 20, 30, 40])['p25'], 10)
+        self.assertEqual(summarize([0, 10, 20, 30, 40])['p75'], 30)
         self.assertEqual(histogram([2, 2]), [{'min': 2, 'max': 2, 'count': 2}])
         for low, high in [(None, 2), (0, 2), (3, 2), (1, float('inf'))]:
             with self.assertRaises(ValueError):

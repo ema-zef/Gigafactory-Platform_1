@@ -36,7 +36,8 @@ def summarize(values, discrete=False):
         left = math.floor(index)
         return ordered[left] + (ordered[math.ceil(index)] - ordered[left]) * (index - left)
     return {"min": ordered[0], "max": ordered[-1], "mean": mean(ordered),
-            "p5": percentile(.05), "p50": percentile(.5), "p95": percentile(.95)}
+            "p5": percentile(.05), "p25": percentile(.25), "p50": percentile(.5),
+            "p75": percentile(.75), "p95": percentile(.95)}
 
 
 def histogram(values, bins=15):
@@ -140,9 +141,10 @@ def run_uncertainty(request, equipment_lookup, baseline, evaluate):
                       "machines": summarize(step_machines[identity], discrete=True),
                       "daily_capacity_per_machine": summarize(step_capacity[identity]),
                       "cost_correlation": correlation(step_samples[identity], distributions["cost_per_cell"])})
+    histograms = {key: histogram(values) for key, values in distributions.items()}
     return {"distribution": "uniform", "iterations": options.iterations, "seed": options.seed,
             "production_mode": baseline.get("production_mode", "finished_cells"),
             "metrics": {key: {"deterministic": baseline_metrics[key],
                               **summarize(values, discrete=key in ("machines", "operators"))}
                         for key, values in distributions.items()},
-            "cost_histogram": histogram(distributions["cost_per_cell"]), "steps": steps}
+            "histograms": histograms, "cost_histogram": histograms["cost_per_cell"], "steps": steps}
