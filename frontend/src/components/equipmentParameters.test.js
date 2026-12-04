@@ -1,0 +1,22 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { readFileSync } from 'node:fs';
+import { getEligibleEquipmentParameters, buildInterdependencySteps, groupCanonicalEquipmentParameters } from './interdependencyMatrix.js';
+const migration = readFileSync(new URL('../../../database/migrations/003_equipment_numeric_parameters.sql', import.meta.url), 'utf8');
+const fields = [...migration.matchAll(/ADD COLUMN (\w+) NUMERIC NULL/g)].map(m => m[1]);
+test('all 16 nullable fields appear when explicitly selected, with saved opt-outs preserved', () => {
+  assert.equal(fields.length, 16);
+  const equipment = { id: 17, process: 'Mixing', ...Object.fromEntries(fields.map(f => [f, null])), interdependency_parameters: Object.fromEntries(fields.map(field => [field, true])) };
+  assert.deepEqual(getEligibleEquipmentParameters(equipment).map(p => p.name), fields);
+  equipment.c_rate = '0';
+  equipment.interdependency_parameters.roll_temperature = false;
+  const eligible = getEligibleEquipmentParameters(equipment);
+  assert.equal(eligible.length, 15);
+  assert.equal(eligible.find(p => p.name === 'c_rate').value, '0');
+  assert.ok(!eligible.some(p => p.name === 'roll_temperature'));
+  const steps = buildInterdependencySteps({ cathode: [{ id: 'step1', equipment_id: 17, process: 'Mixing' }] }, [equipment]);
+  const groups = groupCanonicalEquipmentParameters(steps);
+  assert.equal(groups.length, 15);
+  assert.ok(groups.some(p => p.name === 'Mixing_C_Rate'));
+  assert.equal(equipment.container_volume, null);
+});

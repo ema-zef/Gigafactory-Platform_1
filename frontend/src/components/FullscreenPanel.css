@@ -1,0 +1,11 @@
+.matrix-view { min-width: 0; margin-block: 24px; }
+.matrix-view-heading { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; margin-bottom: 12px; }
+.matrix-view-heading h3 { margin: 0; }
+.matrix-view-expanded { position: fixed; inset: 0; z-index: 10000; margin: 0; padding: 24px; box-sizing: border-box; overflow: auto; background: #fff; color: #172033; }
+.matrix-view-expanded .matrix-view-heading { position: sticky; top: -24px; z-index: 5; background: white; padding-block: 12px; }
+.matrix-export-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 12px; }
+.matrix-view button:focus-visible { outline: 3px solid #2563eb; outline-offset: 3px; }
+.matrix-view-expanded .matrix-view-heading > button { margin-top: 40px; }
+
+.matrix-view-heading-no-title { justify-content: flex-end; }
+.matrix-view-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }

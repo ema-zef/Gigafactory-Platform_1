@@ -1,17 +1,72 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import axios from "axios";
-import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend } from "recharts";
+import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip } from "recharts";
+
 
 import "./ManufacturingRouteBuilder.css";
+
 import SimulationResultsPanel from "./SimulationResultsPanel";
+import { buildInterdependencySteps } from "./interdependencyMatrix";
+import InterdependencyMatrix from "./InterdependencyMatrix.jsx";
+import { RouteUncertainty, UncertaintyResults } from "./RouteUncertainty.jsx";
+import RouteSectionDisclosure from "./RouteSectionDisclosure.jsx";
+import { matrixWeightsValid } from "./matrixWeights.js";
+import { DEFAULT_UNCERTAINTY, eligibleParameter } from "./routeUncertainty";
+
+
+function isRecord(value) {
+    return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+async function fetchScenarios(api, signal) {
+    try {
+        const { data } = await axios.get(`${api}/scenarios`, { signal });
+        return Array.isArray(data) ? data.filter(isRecord) : [];
+    } catch (error) {
+        if (!signal?.aborted) console.error("Loading scenarios failed", error);
+        return null;
+    }
+}
+
+function readDraftJson(storage, key, isValid, fallback) {
+    try {
+        const value = JSON.parse(storage.getItem(key));
+        if (isValid(value)) return value;
+    } catch (error) {
+        console.warn("Could not restore route draft:", key, error);
+    }
+    return fallback();
+}
+
+function usePersistDraft(storage, key, value, json = false) {
+    useEffect(() => {
+        try {
+            storage.setItem(key, json ? JSON.stringify(value) : value);
+        } catch (error) {
+            console.warn("Could not persist route draft:", key, error);
+        }
+    }, [storage, key, value, json]);
+}
 
 export default function ManufacturingRouteBuilder({ user }) {
-    // Per-account, per-browser route drafts; never restore another account's draft.
-    const storage = {
-      getItem: key => sessionStorage.getItem(`sota:${user.id}:${key}`),
-      setItem: (key, value) => sessionStorage.setItem(`sota:${user.id}:${key}`, value),
-      removeItem: key => sessionStorage.removeItem(`sota:${user.id}:${key}`),
-    };
+    return <AccountRouteBuilder key={user.id} user={user} />;
+}
+
+function AccountRouteBuilder({ user }) {
+    // Keep each account's draft and matrix storage isolated.
+    const accountId = user.id;
+    const storage = useMemo(() => ({
+        getItem: key => {
+            try {
+                return sessionStorage.getItem(`sota:${accountId}:${key}`);
+            } catch (error) {
+                console.warn("Could not read route draft:", key, error);
+                return null;
+            }
+        },
+        setItem: (key, value) => sessionStorage.setItem(`sota:${accountId}:${key}`, value),
+        removeItem: key => sessionStorage.removeItem(`sota:${accountId}:${key}`),
+    }), [accountId]);
 
     /* =====================================================
        API
@@ -27,11 +82,29 @@ export default function ManufacturingRouteBuilder({ user }) {
 
 const [plantOptions, setPlantOptions] = useState([]);
 const [productOptions, setProductOptions] = useState([]);
-const [selectedPlant, setSelectedPlant] = useState("");
-const [selectedProduct, setSelectedProduct] = useState("");
+const [productionRecords, setProductionRecords] = useState([]);
+const [productRecords, setProductRecords] = useState([]);
+const [selectedPlant, setSelectedPlant] = useState(() => storage.getItem("selectedPlant") ?? "");
+const [selectedProduct, setSelectedProduct] = useState(() => storage.getItem("selectedProduct") ?? "");
 
-/* Prevent saving before the initial restore is complete */
-const [isLoaded, setIsLoaded] = useState(false);
+const selectedProductionRecord =
+    productionRecords.find(
+        record => String(record.id) === selectedPlant
+    ) ?? null;
+
+const selectedProductRecord =
+    productRecords.find(
+        record => String(record.row_id ?? record.id) === selectedProduct
+    ) ?? null;
+
+const [activeRouteId, setActiveRouteId] = useState(
+    () => storage.getItem("activeRouteId") || crypto.randomUUID()
+);
+
+const [matrixRelationships, setMatrixRelationships] = useState([]);
+
+const [matrixRefreshKey, setMatrixRefreshKey] = useState(0);
+const [loadedMatrixSnapshot, setLoadedMatrixSnapshot] = useState(null);
 
     /* =====================================================
        Equipment
@@ -40,100 +113,73 @@ const [isLoaded, setIsLoaded] = useState(false);
     const [equipmentOptions, setEquipmentOptions] = useState([]);
 
 useEffect(() => {
+    let active = true;
 
-    Promise.all([
-        loadEquipment(),
-        loadPlants(),
-        loadProducts()
-    ]);
-
-}, []);
-
-    async function loadEquipment() {
-
-    try {
-
-        const res = await axios.get(`${API}/equipment`);
-
-        console.log("Equipment loaded:", res.data);
-
-        setEquipmentOptions(res.data ?? []);
-
+    async function loadOptions(endpoint, setOptions) {
+        try {
+            const { data } = await axios.get(`${API}/${endpoint}`);
+            if (active) setOptions(Array.isArray(data) ? data.filter(isRecord) : []);
+        } catch (error) {
+            if (active) {
+                console.error("Route options load failed:", endpoint, error);
+                setOptions([]);
+            }
+        }
     }
 
-    catch (err) {
+    loadOptions("equipment", setEquipmentOptions);
+    loadOptions("production_configuration/selectable", setPlantOptions);
+    loadOptions("product_configuration/selectable", setProductOptions);
+    return () => { active = false; };
+}, [API]);
 
-        console.error("Equipment load failed:", err);
+useEffect(() => {
+    async function loadProductionRecords() {
+        try {
+            const res = await axios.get(
+                `${API}/production_configuration`
+            );
 
-        setEquipmentOptions([]);
-
+            setProductionRecords(
+                Array.isArray(res.data) ? res.data : []
+            );
+        } catch (err) {
+            console.error("Production records load failed:", err);
+            setProductionRecords([]);
+        }
     }
 
-}
+    async function loadProductRecords() {
+        try {
+            const res = await axios.get(
+                `${API}/product_configuration`
+            );
 
-async function loadPlants() {
-
-    try {
-
-        const res = await axios.get(
-            `${API}/production_configuration/selectable`
-        );
-
-        console.log("Plants loaded:", res.data);
-
-        setPlantOptions(
-            Array.isArray(res.data)
-                ? res.data
-                : []
-        );
-
+            setProductRecords(
+                Array.isArray(res.data) ? res.data : []
+            );
+        } catch (err) {
+            console.error("Product records load failed:", err);
+            setProductRecords([]);
+        }
     }
 
-    catch (err) {
-
-        console.error("Plant load failed:", err);
-
-        setPlantOptions([]);
-
-    }
-
-}
-
-async function loadProducts() {
-
-    try {
-
-        const res = await axios.get(
-            `${API}/product_configuration/selectable`
-        );
-
-        console.log("Products loaded:", res.data);
-
-        setProductOptions(
-            Array.isArray(res.data)
-                ? res.data
-                : []
-        );
-
-    }
-
-    catch (err) {
-
-        console.error("Product load failed:", err);
-
-        setProductOptions([]);
-
-    }
-
-}
+    loadProductionRecords();
+    loadProductRecords();
+}, [API]);
 
     /* =====================================================
        Simulation
     ===================================================== */
 
 
-    const [simulationResults, setSimulationResults] = useState([]);
+    const [simulationResults, setSimulationResults] = useState(() =>
+        readDraftJson(storage, "simulationResults", value => isRecord(value) || Array.isArray(value), () => [])
+    );
     const [lastRunKey, setLastRunKey] = useState(null);
+    const [uncertaintyOptions, setUncertaintyOptions] = useState(() =>
+        readDraftJson(storage, "uncertaintyOptions", value => isRecord(value) && typeof value.enabled === "boolean", () => ({...DEFAULT_UNCERTAINTY})));
+    const [simulationRunning, setSimulationRunning] = useState(false);
     const [savedScenarios, setSavedScenarios] = useState([]);
     const [scenarioName, setScenarioName] = useState("");
     const [lineType, setLineType] = useState("Gigafactory");
@@ -144,26 +190,41 @@ async function loadProducts() {
 
 
     async function refreshScenarios() {
-        try {
-            const response = await axios.get(`${API}/scenarios`);
-            setSavedScenarios(response.data ?? []);
-        } catch (error) {
-            console.error("Loading scenarios failed", error);
-        }
+        const scenarios = await fetchScenarios(API);
+        if (scenarios) setSavedScenarios(scenarios);
     }
 
-    useEffect(() => { refreshScenarios(); }, []);
+    useEffect(() => {
+        const controller = new AbortController();
+        fetchScenarios(API, controller.signal).then(scenarios => {
+            if (scenarios && !controller.signal.aborted) setSavedScenarios(scenarios);
+        });
+        return () => controller.abort();
+    }, [API]);
 
     async function loadScenario(id) {
         if (!id) return;
         try {
             const { data } = await axios.get(`${API}/scenarios/${id}`);
             const config = data.route_json;
-            if (!config || !data.result_json) throw new Error("Incomplete scenario snapshot");
-            setSelectedPlant(String(config.plant_id));
-            setSelectedProduct(String(config.product_id));
+	if (!config || !data.result_json) throw new Error("Incomplete scenario snapshot");
+
+const scenarioRouteId = `scenario:${id}`;
+// Hydrate from the response directly; browser storage is only a draft cache.
+setLoadedMatrixSnapshot({
+    routeId: scenarioRouteId,
+    relationships: data.interdependency_relationships ?? [],
+});
+setMatrixRelationships(null);
+setActiveRouteId(scenarioRouteId);
+setMatrixRefreshKey((previous) => previous + 1);
+
+	setSelectedPlant(String(config.plant_id));
+	setSelectedProduct(String(config.product_id));
+
             const restore = steps => steps?.length ? steps.map(step => ({
                 ...step, id: crypto.randomUUID(),
+                matrix_occurrence_id: step.matrix_occurrence_id || step.id || crypto.randomUUID(),
                 equipment_id: step.equipment_id ?? step.technology_id,
                 environment: step.environment ?? "none",
                 execution_mode: step.execution_mode ?? "in_house",
@@ -171,6 +232,7 @@ async function loadProducts() {
             setCathodeSteps(restore(config.cathode_route));
             setAnodeSteps(restore(config.anode_route));
             setAssemblySteps(restore(config.assembly_route));
+            setUncertaintyOptions(config.uncertainty ? {enabled:true, ...config.uncertainty} : {...DEFAULT_UNCERTAINTY});
             setSimulationResults(data.result_json);
             // Loaded snapshots are viewable; rerun before saving them as a new scenario.
             setLastRunKey(null);
@@ -262,35 +324,24 @@ async function loadProducts() {
        Manufacturing Routes
     ===================================================== */
 
-    const [cathodeSteps, setCathodeSteps] = useState([
+    const restoreSteps = (key, defaultCount) =>
+        readDraftJson(storage, key, value => Array.isArray(value) && value.every(isRecord),
+            () => Array.from({ length: defaultCount }, createStep));
 
-        createStep(),
-        createStep(),
-        createStep(),
-        createStep(),
-        createStep()
+    const [cathodeSteps, setCathodeSteps] = useState(() => restoreSteps("cathodeRoute", 5));
+    const [anodeSteps, setAnodeSteps] = useState(() => restoreSteps("anodeRoute", 5));
+    const [assemblySteps, setAssemblySteps] = useState(() => restoreSteps("assemblyRoute", 4));
 
-    ]);
-
-    const [anodeSteps, setAnodeSteps] = useState([
-
-        createStep(),
-        createStep(),
-        createStep(),
-        createStep(),
-        createStep()
-
-    ]);
-
-    const [assemblySteps, setAssemblySteps] = useState([
-
-        createStep(),
-        createStep(),
-        createStep(),
-        createStep()
-
-    ]);
-	
+    // Independent matrix view of configured in-house manufacturing steps.
+    // Preserve each step UUID, branch, and original route position.
+    const interdependencySteps = buildInterdependencySteps(
+    {
+        cathode: cathodeSteps,
+        anode: anodeSteps,
+        assembly: assemblySteps,
+    },
+    equipmentOptions
+);
 
     const purchaseElectrode = (side) => {
         const setSteps = side === "cathode" ? setCathodeSteps : setAnodeSteps;
@@ -309,14 +360,20 @@ async function loadProducts() {
         setLastRunKey(null);
     };
 
+    const payloadSteps = steps => steps.map(step => {
+        const {uncertainty_parameter, ...rest} = step;
+        return {...rest, matrix_occurrence_id: step.matrix_occurrence_id || step.id, process_category: String(step.process_category ?? "").trim().toUpperCase(),
+            ...(uncertaintyOptions.enabled && uncertainty_parameter ? {uncertainty_parameter} : {})};
+    }).filter(step => (step.execution_mode && step.execution_mode !== "in_house") || step.equipment_id != null);
     const routePayload = () => ({
         plant_id: Number(selectedPlant),
         product_id: Number(selectedProduct),
         plant_code: plantOptions.find(p => p.id === Number(selectedPlant))?.code || '',
         product_code: productOptions.find(p => p.id === Number(selectedProduct))?.code || '', 
-        cathode_route: cathodeSteps.map(step => ({...step, process_category: String(step.process_category ?? "").trim().toUpperCase()})).filter(step => (step.execution_mode && step.execution_mode !== "in_house") || step.equipment_id != null),
-        anode_route: anodeSteps.map(step => ({...step, process_category: String(step.process_category ?? "").trim().toUpperCase()})).filter(step => (step.execution_mode && step.execution_mode !== "in_house") || step.equipment_id != null),
-        assembly_route: assemblySteps.map(step => ({...step, process_category: String(step.process_category ?? "").trim().toUpperCase()})).filter(step => (step.execution_mode && step.execution_mode !== "in_house") || step.equipment_id != null),
+        cathode_route: payloadSteps(cathodeSteps),
+        anode_route: payloadSteps(anodeSteps),
+        assembly_route: payloadSteps(assemblySteps),
+        ...(uncertaintyOptions.enabled ? {uncertainty:{iterations:uncertaintyOptions.iterations,seed:uncertaintyOptions.seed === "" ? 42 : uncertaintyOptions.seed}} : {}),
     });
 	
     const currentRouteKey = JSON.stringify(routePayload());
@@ -324,117 +381,14 @@ async function loadProducts() {
     const canSaveScenario = Boolean(lastRunKey && lastRunKey === currentRouteKey &&
         simulationResults?.technologies?.length);	
 	
-	useEffect(() => {
-
-    const savedPlant = storage.getItem("selectedPlant");
-    const savedProduct = storage.getItem("selectedProduct");
-    if (savedPlant) setSelectedPlant(savedPlant);
-
-    if (savedProduct) setSelectedProduct(savedProduct);
-
-    const savedCathode = storage.getItem("cathodeRoute");
-    const savedAnode = storage.getItem("anodeRoute");
-    const savedAssembly = storage.getItem("assemblyRoute");
-
-    if (savedCathode)
-        setCathodeSteps(JSON.parse(savedCathode));
-
-    if (savedAnode)
-        setAnodeSteps(JSON.parse(savedAnode));
-
-    if (savedAssembly)
-        setAssemblySteps(JSON.parse(savedAssembly));
-  
-	const savedSimulation = 
-	    storage.getItem("simulationResults");
-
-    if (savedSimulation) 
-        setSimulationResults(
-            JSON.parse(savedSimulation)
-	    );
-
-    setIsLoaded(true);
-   
-}, []);
-
-useEffect(() => {
-
-    if (!isLoaded) return;
-	
-	storage.setItem(
-        "selectedPlant",
-        selectedPlant
-    );
-
-}, [selectedPlant, isLoaded]);
-
-useEffect(() => {
- 
-    if (!isLoaded) return;
- 
-    storage.setItem(
-        "selectedProduct",
-        selectedProduct
-    );
-
-}, [selectedProduct, isLoaded]);
-
-
-useEffect(() => {
-
-    if (!isLoaded) return;
-	
-	storage.setItem(
-
-        "cathodeRoute",
-
-        JSON.stringify(cathodeSteps)
-
-    );
-
-}, [cathodeSteps, isLoaded]);
-
-useEffect(() => {
-
-   if (!isLoaded) return;
-
-   storage.setItem(
-
-        "anodeRoute",
-
-        JSON.stringify(anodeSteps)
-
-    );
-
-}, [anodeSteps, isLoaded]);
-
-useEffect(() => {
-
-    if (!isLoaded) return;
-	
-	storage.setItem(
-
-        "assemblyRoute",
-
-        JSON.stringify(assemblySteps)
-
-    );
-
-}, [assemblySteps, isLoaded]);
-
-useEffect(() => {
-
-    if (!isLoaded) return;
-
-    storage.setItem(
-
-        "simulationResults",
-
-        JSON.stringify(simulationResults)
-
-    );
-
-}, [simulationResults, isLoaded]);
+    usePersistDraft(storage, "activeRouteId", activeRouteId);
+    usePersistDraft(storage, "selectedPlant", selectedPlant);
+    usePersistDraft(storage, "selectedProduct", selectedProduct);
+    usePersistDraft(storage, "cathodeRoute", cathodeSteps, true);
+    usePersistDraft(storage, "anodeRoute", anodeSteps, true);
+    usePersistDraft(storage, "assemblyRoute", assemblySteps, true);
+    usePersistDraft(storage, "simulationResults", simulationResults, true);
+    usePersistDraft(storage, "uncertaintyOptions", uncertaintyOptions, true);
 
     /* =====================================================
        Helpers
@@ -500,7 +454,7 @@ useEffect(() => {
 
     function updateField(index, field, value, steps, setSteps) {
         setSteps(steps.map((step, i) => i === index ? { ...step, [field]: value,
-            ...(field === "execution_mode" && value !== "in_house" ? { equipment_id: null, technology_id: null, environment: "none" } : {})
+            ...(field === "execution_mode" && value !== "in_house" ? { equipment_id: null, technology_id: null, environment: "none", uncertainty_parameter: null } : {})
         } : step));
     }
 
@@ -513,7 +467,7 @@ useEffect(() => {
     );
 
     if (!equipment) {
-        updateField(index, "equipment_id", null, steps, setSteps);
+        setSteps(steps.map((step,i) => i === index ? {...step,equipment_id:null,technology_id:null,uncertainty_parameter:null} : step));
         return;
     }
 
@@ -524,6 +478,7 @@ useEffect(() => {
         ...copy[index],
 
         equipment_id: equipment.id,
+        uncertainty_parameter: null,
 
         technology_id: equipment.id,
 
@@ -562,17 +517,46 @@ async function saveScenario() {
         alert("Run Simulation for the current route before saving a scenario.");
         return;
     }
+
+    if (
+        matrixRelationships?.routeId !== activeRouteId ||
+        !Array.isArray(matrixRelationships.relationships)
+    ) {
+        alert("Matrix relationships are not synchronized with the active route. Please wait and try again.");
+        return;
+    }
+
+    if (!matrixWeightsValid(matrixRelationships.relationships)) {
+        alert("Each target must have at most five influencing parameters with total contribution of 100%. Resolve the indicated matrix relationships before saving.");
+        return;
+    }
+
     if (!scenarioName.trim()) {
         alert("Enter a scenario name before saving.");
         return;
     }
     setScenarioBusy(true);
     try {
-        const response = await axios.post(`${API}/scenarios`, {
-            scenario_name: scenarioName.trim(),
-            line_type: lineType,
-            configuration: routePayload(),
-        });
+        // Older deployed backends would silently discard weight and occurrence
+        // fields. Do not send a weighted save until the server advertises support.
+        if (matrixRelationships.relationships.length) {
+            try {
+                const { data } = await axios.get(`${API}/scenarios/capabilities`);
+                if (!data?.occurrence_contribution_weights) throw new Error("Unsupported");
+            } catch {
+                alert("The staging backend does not yet support saved contribution weights. Your matrix remains in the current browser draft; the backend must be updated before saving this weighted scenario.");
+                return;
+            }
+        }
+const response = await axios.post(`${API}/scenarios`, {
+    scenario_name: scenarioName.trim(),
+    line_type: lineType,
+    configuration: routePayload(),
+    interdependency_relationships:
+        matrixRelationships?.routeId === activeRouteId
+            ? matrixRelationships.relationships
+            : [],
+});
         setSimulationResults(response.data.result);
         setScenarioName("");
         await refreshScenarios();
@@ -612,6 +596,7 @@ function resetRoute() {
     setSimulationResults([]);
     setLastRunKey(null);
     setComparison(null);
+    setUncertaintyOptions({...DEFAULT_UNCERTAINTY});
 	
 	storage.removeItem("selectedPlant");
     storage.removeItem("selectedProduct");
@@ -623,6 +608,7 @@ function resetRoute() {
 }
 
 async function handleRunSimulation() {
+    if (simulationRunning) return;
     const runKey = currentRouteKey;
     setLastRunKey(null);
 
@@ -637,6 +623,19 @@ async function handleRunSimulation() {
     }
 
     const payload = routePayload();
+    if (payload.uncertainty) {
+        const selected = [payload.cathode_route,payload.anode_route,payload.assembly_route].flat().filter(step=>step.uncertainty_parameter);
+        if (!selected.length) { alert("Select at least one eligible process step for uncertainty analysis."); return; }
+        if (!Number.isInteger(payload.uncertainty.seed) || payload.uncertainty.seed < 0 || payload.uncertainty.seed > 4294967295) {
+            alert("Random seed must be a whole number between 0 and 4294967295."); return;
+        }
+        for (const step of selected) {
+            const parameter = eligibleParameter(equipmentOptions.find(e=>String(e.id)===String(step.equipment_id ?? step.technology_id)));
+            if (!parameter?.valid || parameter.kind !== step.uncertainty_parameter || step.execution_mode !== "in_house") {
+                alert(`${step.technology_name}: invalid or unavailable uncertainty range. Update the equipment bounds or deselect this step.`); return;
+            }
+        }
+    }
     for (const side of ["cathode", "anode"]) {
         const route = payload[`${side}_route`];
         if (route.length === 0) {
@@ -660,6 +659,7 @@ async function handleRunSimulation() {
 
     console.log(JSON.stringify(payload, null, 2));
 
+    setSimulationRunning(true);
     try {
 
         const response = await axios.post(
@@ -713,7 +713,7 @@ async function handleRunSimulation() {
 
         );
 
-    }
+    } finally { setSimulationRunning(false); }
 
 }
 
@@ -1145,8 +1145,9 @@ return (
         <button
             className="run-simulation-btn"
             onClick={handleRunSimulation}
+            disabled={simulationRunning}
         >
-            ▶ Run Simulation
+            {simulationRunning ? "Running simulation…" : "▶ Run Simulation"}
         </button>
 
     </div>
@@ -1186,6 +1187,11 @@ return (
 		</div>
 	</div>
 
+
+    <RouteUncertainty options={uncertaintyOptions} onOptions={setUncertaintyOptions} running={simulationRunning}
+        routes={{cathode:cathodeSteps,anode:anodeSteps,assembly:assemblySteps}} equipment={equipmentOptions}
+        onSelect={(branch,index,parameter)=>({cathode:setCathodeSteps,anode:setAnodeSteps,assembly:setAssemblySteps}[branch])(
+            previous=>previous.map((step,i)=>i===index?{...step,uncertainty_parameter:parameter}:step))} />
 
     {/* ==========================================
         MAIN PAGE LAYOUT
@@ -1272,8 +1278,9 @@ return (
         <SimulationResultsPanel
             simulationResults={simulationResults}
         />
+        <UncertaintyResults result={simulationResults?.uncertainty} />
         <section className="chart-card" style={{ marginTop: 16 }}>
-            <h3>Saved Scenarios</h3>
+            <RouteSectionDisclosure title="Saved Scenarios">
             {savedScenarios.length === 0 && <p>No saved scenarios yet.</p>}
             {savedScenarios.map(scenario => (
                 <div key={scenario.scenario_id} style={{ padding: "10px 0", borderBottom: "1px solid #ddd" }}>
@@ -1335,13 +1342,27 @@ return (
                     </tbody>
                 </table>
             </div>}
+
+            </RouteSectionDisclosure>
         </section>
 
     </div>
 
 </div>
 
-
+{/* Full-width matrix, below the two-column route layout */}
+<InterdependencyMatrix
+    key={`${activeRouteId}:${matrixRefreshKey}`}
+    steps={interdependencySteps}
+    productionRecord={selectedProductionRecord}
+    productRecord={selectedProductRecord}
+    storage={storage}
+    routeId={activeRouteId}
+    initialRelationships={loadedMatrixSnapshot?.routeId === activeRouteId
+        ? loadedMatrixSnapshot.relationships : undefined}
+    isLoaded
+    onRelationshipsChange={setMatrixRelationships}
+/>
 
 </div>
 

@@ -1,25 +1,5 @@
-simulation.append({
+"""Material flow calculation is implemented in simulation.capacity."""
 
-    "technology_id": equipment["technology_id"],
+from .capacity import calculate_required_material_flow
 
-    "technology_name": equipment["technology_name"],
-
-    "process": equipment["process"],
-
-    "category": category,
-
-    "quality_rate": equipment["quality_rate"],
-
-    "unit": unit,
-
-    "required_output": round(output, 2),
-
-    "required_input": round(input_required, 2),
-
-})
-
-required_cells = required_input_cells
-
-simulation.reverse()
-
-return simulation
+__all__ = ["calculate_required_material_flow"]

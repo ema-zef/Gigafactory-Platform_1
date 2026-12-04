@@ -22,6 +22,7 @@ from simulation.carbon import calculate_carbon
 from simulation.material_cost import calculate_material_costs
 from simulation.bottleneck import identify_bottleneck
 from simulation.environment import calculate_environment
+from simulation.uncertainty import run_uncertainty
 
 
 def run(request, user: User):
@@ -94,6 +95,19 @@ def run(request, user: User):
         [step.technology_id for step in route if step.execution_mode == "in_house" and step.technology_id is not None],
         user.id,
     )
+
+    def evaluate(samples=None):
+        return _run_once(request, product, product_material, production, number_of_days_per_year,
+                         requested_environment_types, environment_configs, equipment_lookup, samples)
+
+    baseline = evaluate()
+    if getattr(request, "uncertainty", None) is not None:
+        baseline["uncertainty"] = run_uncertainty(request, equipment_lookup, baseline, evaluate)
+    return baseline
+
+
+def _run_once(request, product, product_material, production, number_of_days_per_year,
+              requested_environment_types, environment_configs, equipment_lookup, samples=None):
 
 
     # =========================================================
@@ -181,6 +195,10 @@ def run(request, user: User):
         equipment = equipment_lookup[
             tech["technology_id"]
         ]
+        sample = (samples or {}).get((tech.get("branch"), tech.get("uncertainty_step_id")))
+        if sample is not None:
+            # Never mutate the shared equipment row or write back to the database.
+            equipment = {**equipment, sample[0]: sample[1]}
 
         environment_type = tech.get("environment", "none")
 
@@ -197,18 +215,18 @@ def run(request, user: User):
                     "electrode_web_input_length_m_day": tech["required_input"],
                 }
 
-        print(
-            "MACHINE WIDTH DEBUG:",
-            {
-                "technology": tech["technology_name"],
-                "branch": tech.get("branch"),
-                "process": tech.get("process"),
-                "equipment_web_width": equipment.get("web_width"),
-                "product_parent_web_width":
-                    product.get("effective_parent_web_width_m"),
-                "machine_geometry": machine_geometry,
-            },
-        )
+        if samples is None:
+            print(
+                "MACHINE WIDTH DEBUG:",
+                {
+                    "technology": tech["technology_name"],
+                    "branch": tech.get("branch"),
+                    "process": tech.get("process"),
+                    "equipment_web_width": equipment.get("web_width"),
+                    "product_parent_web_width": product.get("effective_parent_web_width_m"),
+                    "machine_geometry": machine_geometry,
+                },
+            )
 
         machines = calculate_machines(
             tech["required_output"],

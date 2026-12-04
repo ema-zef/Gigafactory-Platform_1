@@ -1,13 +1,37 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import axios from "axios";
 import "./RecordConfigurator.css";
+import { MATRIX_EXCLUDED_FIELDS } from "./interdependencyMatrix.js";
 
 const API = import.meta.env.VITE_API_URL || "http://localhost:8000";
 const SYSTEM = new Set(["id", "row_id", "seq", "owner_id", "is_sota", "read_only", "sota_line_type"]);
-const label = key => key.replaceAll("_", " ").replace(/\b\w/g, c => c.toUpperCase());
+const defaultLabel = key => key.replaceAll("_", " ").replace(/\b\w/g, c => c.toUpperCase());
+
+const INTERDEPENDENCY_FIELD = "interdependency_parameters";
+
+const INTERDEPENDENCY_EXCLUDED = MATRIX_EXCLUDED_FIELDS;
+const eligibleColumns = columns =>
+  columns.filter(
+    column => !INTERDEPENDENCY_EXCLUDED.has(column.column_name)
+  );
+
+const effectiveEligibility = (columns, stored) => {
+  const flags =
+    stored && typeof stored === "object" && !Array.isArray(stored)
+      ? stored
+      : {};
+
+  return Object.fromEntries(
+    eligibleColumns(columns).map(column => {
+      const key = column.column_name;
+      return [key, flags[key] === true];
+    })
+  );
+};
+
 const numeric = col => /int|numeric|decimal|double|real|float/i.test(String(col.data_type || col.udt_name || ""));
 const errorText = e => { const d = e?.response?.data?.detail; return typeof d === "string" ? d : d ? JSON.stringify(d) : e.message || "Request failed"; };
-const unit = key => {
+const defaultUnit = key => {
   const n = key.toLowerCase();
   if (/%|percent|percentage/.test(n)) return "%";
   if (/eur_per_m2_h/.test(n)) return "€/m²/h";
@@ -27,9 +51,12 @@ const unit = key => {
 const clean = row => Object.fromEntries(Object.entries(row || {}).filter(([k]) => !SYSTEM.has(k)));
 const initial = () => ({});
 
-export default function RecordConfigurator({ endpoint, title, subtitle, groups, groupFor, nameFor, idField = "id", initialValues = initial, required = [], lockedFields = [], preferredId = "", onCreated, onSaved }) {
+export default function RecordConfigurator({ endpoint, title, subtitle, groups, groupFor, nameFor, idField = "id", initialValues = initial, required = [], lockedFields = [], preferredId = "", onCreated, onSaved, unitOverrides }) {
   const [records, setRecords] = useState([]);
   const [columns, setColumns] = useState([]);
+  const fieldMetadata = key => columns.find(c => c.column_name === key);
+  const label = key => fieldMetadata(key)?.label ?? defaultLabel(key);
+  const unit = key => unitOverrides && Object.hasOwn(unitOverrides, key) ? unitOverrides[key] : fieldMetadata(key)?.unit ?? defaultUnit(key);
   const [selectedId, setSelectedId] = useState("");
   const [creating, setCreating] = useState(false);
   const [section, setSection] = useState(groups[0].id);
@@ -39,7 +66,7 @@ export default function RecordConfigurator({ endpoint, title, subtitle, groups, 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  
+
   const load = useCallback(async () => {
     const [r, s] = await Promise.all([axios.get(`${API}/${endpoint}`), axios.get(`${API}/${endpoint}/check`)]);
     const rows = Array.isArray(r.data) ? r.data : [];
@@ -77,10 +104,35 @@ export default function RecordConfigurator({ endpoint, title, subtitle, groups, 
   const grouped = useMemo(() => {
     const out = Object.fromEntries(groups.map(g => [g.id, []]));
     out.other = [];
-    columns.forEach(c => { const group = groupFor(c.column_name); (out[group] || out.other).push(c); });
+columns
+  .filter(c => c.column_name !== INTERDEPENDENCY_FIELD)
+  .forEach(c => {
+    const group = groupFor(c.column_name);
+    (out[group] || out.other).push(c);
+  });
     return out;
   }, [columns, groups, groupFor]);
-  const tabs = [...groups, { id: "other", name: "Other parameters", description: "Additional database fields" }, { id: "review", name: "Review", description: "Review all configuration values" }];
+
+
+const tabs = [
+  ...groups,
+  {
+    id: "other",
+    name: "Other parameters",
+    description: "Additional database fields",
+  },
+  {
+    id: "interdependency",
+    name: "Interdependency Parameters",
+    description: "Choose which parameters can participate in the interdependency matrix.",
+  },
+  {
+    id: "review",
+    name: "Review",
+    description: "Review all configuration values",
+  },
+];
+
   const current = tabs.find(g => g.id === section) || tabs[0];
   const select = id => {
     if (dirty && !window.confirm("Discard unsaved changes and switch records?")) return;
@@ -113,10 +165,26 @@ export default function RecordConfigurator({ endpoint, title, subtitle, groups, 
     }
     return "";
   };
-  const payloadFor = () => {
-    const allowed = new Set(columns.map(c => c.column_name));
-    return Object.fromEntries(Object.entries(draft).filter(([k]) => allowed.has(k) && !SYSTEM.has(k)).map(([k, v]) => [k, v === "" ? null : v]));
-  };
+
+const payloadFor = () => {
+  const allowed = new Set(columns.map(c => c.column_name));
+
+  const payload = Object.fromEntries(
+    Object.entries(draft)
+      .filter(([key]) => allowed.has(key) && !SYSTEM.has(key))
+      .map(([key, value]) => [key, value === "" ? null : value])
+  );
+
+  if (allowed.has(INTERDEPENDENCY_FIELD)) {
+    payload[INTERDEPENDENCY_FIELD] = effectiveEligibility(
+      columns,
+      draft[INTERDEPENDENCY_FIELD]
+    );
+  }
+
+  return payload;
+};
+
   const save = async () => {
     if (saving || readOnly) return;
     const issue = validate();
@@ -171,6 +239,60 @@ export default function RecordConfigurator({ endpoint, title, subtitle, groups, 
       <span className="pc-field-key">{key}</span>
     </label>;
   };
+
+const renderInterdependency = () => {
+  const parameters = eligibleColumns(columns);
+  const flags = effectiveEligibility(
+    columns,
+    draft[INTERDEPENDENCY_FIELD]
+  );
+
+  if (!parameters.length) {
+    return <p className="pc-empty">No eligible parameters found.</p>;
+  }
+
+  return (
+    <div className="pc-fields">
+      <p>
+        Select the parameters that may participate in the
+        interdependency matrix. Unchecked parameters are excluded.
+      </p>
+
+      {parameters.map(column => {
+        const key = column.column_name;
+
+        return (
+          <label className="pc-field" key={key}>
+            <span className="pc-field-label">{label(key)}</span>
+            <span className="pc-input-wrap">
+              <input
+                type="checkbox"
+                checked={flags[key]}
+                disabled={readOnly || saving}
+                onChange={event => {
+                  const checked = event.target.checked;
+
+                  setDraft(previous => ({
+                    ...previous,
+                    [INTERDEPENDENCY_FIELD]: {
+                      ...effectiveEligibility(
+                        columns,
+                        previous[INTERDEPENDENCY_FIELD]
+                      ),
+                      [key]: checked,
+                    },
+                  }));
+                }}
+              />
+              <span>Include in interdependency matrix</span>
+            </span>
+            <span className="pc-field-key">{key}</span>
+          </label>
+        );
+      })}
+    </div>
+  );
+};
   const options = records;
   return <div className="pc-page">
     <div className="pc-heading"><div><h2>{title}</h2><p>{subtitle}</p></div>
@@ -184,11 +306,30 @@ export default function RecordConfigurator({ endpoint, title, subtitle, groups, 
       </select><div className="pc-status">{readOnly ? <span className="pc-pill">Read only</span> : creating ? <span className="pc-pill">New record</span> : selected ? <span className="pc-pill">Editable</span> : null}{dirty && <span className="pc-unsaved">● Unsaved changes</span>}</div></div>
     {error && <div className="pc-alert" role="alert">{error}</div>}{notice && <div className="pc-notice" role="status">{notice}</div>}
     {loading ? <p>Loading configuration…</p> : !creating && !selected ? <div className="pc-empty">No record selected. Choose “New record” to begin.</div> : <>
-      <div className="pc-workspace"><nav className="pc-nav" aria-label={`${title} sections`}>{tabs.filter(t => t.id === "review" || grouped[t.id]?.length).map(t =>
-        <button type="button" key={t.id} className={section === t.id ? "pc-nav-active" : ""} onClick={() => setSection(t.id)}><span>{t.name}</span>{t.id !== "review" && <small>{grouped[t.id].length}</small>}</button>)}</nav>
+      <div className="pc-workspace"><nav className="pc-nav" aria-label={`${title} sections`}>{
+tabs.filter(t =>
+  t.id === "review" ||
+  (t.id === "interdependency" &&
+    columns.some(c => c.column_name === INTERDEPENDENCY_FIELD)) ||
+  grouped[t.id]?.length
+).map(t =>
+        <button type="button" key={t.id} className={section === t.id ? "pc-nav-active" : ""} onClick={() => setSection(t.id)}><span>{t.name}</span>
+{t.id !== "review" && (
+  <small>
+    {t.id === "interdependency"
+      ? eligibleColumns(columns).length
+      : grouped[t.id]?.length ?? 0}
+  </small>
+)}</button>)}</nav>
         <main className="pc-panel"><div className="pc-panel-head"><h3>{current.name}</h3><p>{current.description}</p></div>
           {section === "review" ? <div className="pc-review">{tabs.filter(t => t.id !== "review" && grouped[t.id]?.length).map(t => <section key={t.id}><h4>{t.name}</h4><dl>{grouped[t.id].map(c => <div key={c.column_name}><dt>{label(c.column_name)}</dt><dd>{String(draft[c.column_name] ?? "—")} {unit(c.column_name)}</dd></div>)}</dl></section>)}</div>
-            : grouped[section]?.length ? <div className="pc-fields">{grouped[section].map(renderField)}</div> : <p className="pc-empty">No fields in this section.</p>}
+
+: section === "interdependency"
+  ? renderInterdependency()
+  : grouped[section]?.length
+    ? <div className="pc-fields">{grouped[section].map(renderField)}</div>
+    : <p className="pc-empty">No fields in this section.</p>}
+
         </main></div>
       <div className="pc-actions"><div>{readOnly ? "This record cannot be modified." : dirty ? "Unsaved changes" : "All changes saved or unchanged."}</div><div className="pc-action-buttons">
         {!creating && !readOnly && <button type="button" className="pc-danger" disabled={saving} onClick={remove}>Delete</button>}
