@@ -3,6 +3,7 @@ from pydantic import BaseModel, Field
 
 class RouteStep(BaseModel):
     id: str | None = Field(default=None, max_length=100)
+    matrix_occurrence_id: str | None = Field(default=None, max_length=100)
     uncertainty_parameter: Literal["processing_time", "speed"] | None = None
     execution_mode: Literal["in_house", "outsourced", "purchased_intermediate"] = "in_house"
     technology_id: int | None = None

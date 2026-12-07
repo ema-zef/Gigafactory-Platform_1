@@ -4,7 +4,7 @@ from decimal import Decimal
 from datetime import date, datetime, time
 from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field, StringConstraints, model_validator
+from pydantic import BaseModel, Field, StringConstraints, field_validator, model_validator
 from sqlalchemy import text
 from auth import User, admin_only, current_user
 from database import engine
@@ -23,9 +23,28 @@ class InterdependencyRelationship(BaseModel):
     source: InterdependencyIdentifier
     target: InterdependencyIdentifier
     direction: Literal['increase', 'decrease']
+    weight: float | None = Field(default=None, strict=True, ge=0.1, le=1, multiple_of=0.1)
+    weight_uncertainty: int | None = Field(default=None, strict=True, ge=0, le=99)
+    sensitivity_category: Literal['weak', 'moderate', 'strong'] | None = None
+
+    @field_validator('source', 'target')
+    @classmethod
+    def canonical_identifier(cls, value):
+        # Match the frontend: JSON tuple whitespace is not an identity change.
+        try:
+            parts = json.loads(value)
+        except (ValueError, TypeError):
+            return value
+        if isinstance(parts, list) and all(isinstance(part, str) for part in parts):
+            return json.dumps(parts, separators=(',', ':'), ensure_ascii=False)
+        return value
 
     @model_validator(mode='after')
     def validate_distinct_parameters(self):
+        if self.weight_uncertainty is not None and self.weight is None:
+            raise ValueError('Weight uncertainty requires a nominal contribution weight')
+        if self.sensitivity_category is not None and self.weight is None:
+            raise ValueError('Sensitivity category requires a nominal contribution weight')
         if self.source == self.target:
             raise ValueError(
                 'An interdependency relationship cannot reference itself'
@@ -42,6 +61,7 @@ class SaveScenario(BaseModel):
     @model_validator(mode='after')
     def validate_unique_relationships(self):
         seen = set()
+        incoming = {}
 
         for relationship in self.interdependency_relationships:
             pair = (relationship.source, relationship.target)
@@ -52,7 +72,17 @@ class SaveScenario(BaseModel):
                 )
 
             seen.add(pair)
+            incoming.setdefault(relationship.target, []).append(relationship)
 
+        for group in incoming.values():
+            # Unweighted legacy clients/snapshots remain compatible. The new
+            # weighted editor sends complete target groups, never mixed ones.
+            if not any(edge.weight is not None or edge.source.startswith('["equipment_occurrence",') or edge.target.startswith('["equipment_occurrence",') for edge in group):
+                continue
+            if len(group) > 5:
+                raise ValueError('A target can have at most five influencing parameters')
+            if any(edge.weight is None for edge in group) or sum(round(edge.weight * 10) for edge in group) != 10:
+                raise ValueError('Incoming contribution weights must total 1.00 for each target')
         return self
 
 class BaselineSelection(BaseModel):
@@ -103,7 +133,7 @@ def save_scenario(payload: SaveScenario, user: User = Depends(current_user)):
                 'route': json_value({**configuration, 'snapshot_version': 2}),
                 'owner': user.id,
                 'relationships': json_value([
-                    relationship.model_dump(mode='json')
+                    relationship.model_dump(mode='json', exclude_none=True)
                     for relationship in payload.interdependency_relationships
                 ]),
             }
@@ -130,6 +160,10 @@ def list_scenarios(user: User = Depends(current_user)):
           LEFT JOIN public.sota_publication p ON p.scenario_id=s.scenario_id
           WHERE {access_clause(user)} ORDER BY s.created_at DESC,s.scenario_id DESC'''), {'owner':user.id}).all()
     return [dict(as_dict(row), can_delete=(user.is_admin or str(row.owner_id)==user.id) and not row.is_soa) for row in rows]
+
+@router.get('/capabilities')
+def scenario_capabilities(user: User = Depends(current_user)):
+    return {'occurrence_contribution_weights': True, 'contribution_weight_uncertainty': True, 'relationship_sensitivity_categories': True}
 
 @router.get('/{scenario_id}')
 def get_scenario(scenario_id: int, user: User = Depends(current_user)):
