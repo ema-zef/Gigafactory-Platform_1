@@ -163,7 +163,7 @@ def list_scenarios(user: User = Depends(current_user)):
 
 @router.get('/capabilities')
 def scenario_capabilities(user: User = Depends(current_user)):
-    return {'occurrence_contribution_weights': True, 'contribution_weight_uncertainty': True, 'relationship_sensitivity_categories': True}
+    return {'occurrence_contribution_weights': True, 'contribution_weight_uncertainty': True, 'relationship_sensitivity_categories': True, 'kpi_parameter_cases': True}
 
 @router.get('/{scenario_id}')
 def get_scenario(scenario_id: int, user: User = Depends(current_user)):

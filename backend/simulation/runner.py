@@ -1,4 +1,5 @@
 from auth import User
+from fastapi import HTTPException
 from math import ceil
 
 from database import (
@@ -18,14 +19,15 @@ from simulation.machines import calculate_machines
 from simulation.operators import calculate_operators
 from simulation.energy import calculate_energy
 from simulation.costs import calculate_costs
-from simulation.carbon import calculate_carbon
+from simulation.carbon import calculate_electrode_material_carbon, calculate_carbon, MaterialEmissionFactorError
 from simulation.material_cost import calculate_material_costs
 from simulation.bottleneck import identify_bottleneck
 from simulation.environment import calculate_environment
 from simulation.uncertainty import run_uncertainty
+from simulation.parameter_overrides import apply_simulation_case
 
 
-def run(request, user: User):
+def load_simulation_inputs(request, user: User):
 
     # =========================================================
     # Load master data
@@ -45,6 +47,31 @@ def run(request, user: User):
         request.plant_code,
         user.id,
     )
+
+    route = request.cathode_route + request.anode_route + request.assembly_route
+    equipment_lookup = load_equipment(
+        [step.technology_id for step in route if step.execution_mode == "in_house" and step.technology_id is not None],
+        user.id,
+    )
+    environment_types = {step.environment for step in route if step.execution_mode == "in_house" and step.environment != "none"}
+    environment_configs = load_environment_configurations(environment_types, user.id)
+    return {
+        "product": dict(product), "product_material": dict(product_material), "production": dict(production),
+        "equipment": {str(key): dict(row) for key, row in equipment_lookup.items()},
+        "environments": {key: dict(row) for key, row in environment_configs.items()},
+    }
+
+
+def run(request, user: User, inputs=None):
+    reference_id = None
+    if getattr(request, "reference_token", None):
+        from simulation.reference_scenario import verify_reference
+        reference_id, inputs, request = verify_reference(request, user)
+    if inputs is None:
+        inputs = load_simulation_inputs(request, user)
+    product, product_material, production = inputs["product"], inputs["product_material"], inputs["production"]
+    equipment_lookup = {int(key): row for key, row in inputs["equipment"].items()}
+    request, product, production, equipment_overrides, case_result = apply_simulation_case(request, product, production, equipment_lookup)
     
     print(
         "PRODUCTION COLUMNS:",
@@ -58,7 +85,6 @@ def run(request, user: User):
 
     # Validate the operating calendar loaded from Production_Configuration.
     from math import isfinite
-    from fastapi import HTTPException
     try:
         raw_days = production["number_of_days_per_year"]
         days_float = float(raw_days)
@@ -86,28 +112,32 @@ def run(request, user: User):
         for step in route
         if step.execution_mode == "in_house" and step.environment != "none"
     }
-    environment_configs = load_environment_configurations(
-        requested_environment_types,
-        user.id,
-    )
-
-    equipment_lookup = load_equipment(
-        [step.technology_id for step in route if step.execution_mode == "in_house" and step.technology_id is not None],
-        user.id,
-    )
+    environment_configs = inputs["environments"]
 
     def evaluate(samples=None):
         return _run_once(request, product, product_material, production, number_of_days_per_year,
-                         requested_environment_types, environment_configs, equipment_lookup, samples)
+                         requested_environment_types, environment_configs, equipment_lookup, samples, equipment_overrides)
 
-    baseline = evaluate()
+    try:
+        baseline = evaluate()
+    except (ValueError, ZeroDivisionError) as error:
+        if case_result is None:
+            raise
+        raise HTTPException(422, f"The parameter case cannot be simulated: {error}") from error
     if getattr(request, "uncertainty", None) is not None:
-        baseline["uncertainty"] = run_uncertainty(request, equipment_lookup, baseline, evaluate)
+        if equipment_overrides:
+            baseline["uncertainty"] = run_uncertainty(request, equipment_lookup, baseline, evaluate, equipment_overrides)
+        else:
+            baseline["uncertainty"] = run_uncertainty(request, equipment_lookup, baseline, evaluate)
+    if case_result is not None:
+        baseline["simulation_case"] = case_result
+    if reference_id is not None:
+        baseline["reference_scenario_id"] = reference_id
     return baseline
 
 
 def _run_once(request, product, product_material, production, number_of_days_per_year,
-              requested_environment_types, environment_configs, equipment_lookup, samples=None):
+              requested_environment_types, environment_configs, equipment_lookup, samples=None, equipment_overrides=None):
 
 
     # =========================================================
@@ -141,6 +171,12 @@ def _run_once(request, product, product_material, production, number_of_days_per
     material_requirements = flow[
         "material_requirements"
     ]
+    try:
+        cathode_material_carbon = calculate_electrode_material_carbon(material_requirements, product_material, product, "cathode")
+        anode_material_carbon = calculate_electrode_material_carbon(material_requirements, product_material, product, "anode")
+    except MaterialEmissionFactorError as error:
+        from fastapi import HTTPException
+        raise HTTPException(422, str(error)) from error
 
     # Optional for compatibility with capacity.py versions without geometry.
     geometry = flow.get("geometry")
@@ -190,11 +226,16 @@ def _run_once(request, product, product_material, production, number_of_days_per
     environment_assignments = {key: [] for key in requested_environment_types}
 
     for tech_index, tech in enumerate(technologies):
+        occurrence_id = tech.pop("_matrix_occurrence_id", None)
         if tech.get("execution_mode", "in_house") != "in_house":
             continue
         equipment = equipment_lookup[
             tech["technology_id"]
         ]
+        if equipment_overrides:
+            override = equipment_overrides.get((tech.get("branch"), occurrence_id))
+            if override:
+                equipment = {**equipment, **override}
         sample = (samples or {}).get((tech.get("branch"), tech.get("uncertainty_step_id")))
         if sample is not None:
             # Never mutate the shared equipment row or write back to the database.
@@ -703,8 +744,10 @@ def _run_once(request, product, product_material, production, number_of_days_per
                 ),
 
                 "external_processing": round(external_carbon, 2),
+                "cathode_materials": cathode_material_carbon,
+                "anode_materials": anode_material_carbon,
                 "total": round(
-                    total_carbon + external_carbon,
+                    total_carbon + external_carbon + cathode_material_carbon["nominal"] + anode_material_carbon["nominal"],
                     2
                 ),
             },

@@ -1,5 +1,5 @@
 from typing import Literal
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, FiniteFloat
 
 class RouteStep(BaseModel):
     id: str | None = Field(default=None, max_length=100)
@@ -29,6 +29,20 @@ class UncertaintyOptions(BaseModel):
     seed: int = Field(default=42, ge=0, le=4294967295)
 
 
+class SimulationParameterChange(BaseModel):
+    scope: Literal["equipment", "product", "production"]
+    record_id: int = Field(gt=0)
+    field: str = Field(min_length=1, max_length=128)
+    branch: Literal["cathode", "anode", "assembly"] | None = None
+    occurrence_id: str | None = Field(default=None, max_length=100)
+    value: FiniteFloat
+
+
+class SimulationCase(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    changes: list[SimulationParameterChange] = Field(min_length=1, max_length=1000)
+
+
 class SimulationRequest(BaseModel):
     plant_code: str
     product_code: str
@@ -39,3 +53,5 @@ class SimulationRequest(BaseModel):
     anode_route: list[RouteStep] = Field(default_factory=list)
     assembly_route: list[RouteStep] = Field(default_factory=list)
     uncertainty: UncertaintyOptions | None = None
+    simulation_case: SimulationCase | None = None
+    reference_token: str | None = Field(default=None, exclude=True, max_length=2_000_000)

@@ -72,7 +72,7 @@ def metrics(result):
             "daily_carbon": overall["carbon"]["total"]}
 
 
-def run_uncertainty(request, equipment_lookup, baseline, evaluate):
+def run_uncertainty(request, equipment_lookup, baseline, evaluate, equipment_overrides=None):
     options = request.uncertainty
     tech_by_step = {(t.get("branch"), t.get("uncertainty_step_id")): t for t in baseline["technologies"]
                     if t.get("uncertainty_step_id") is not None}
@@ -96,7 +96,9 @@ def run_uncertainty(request, equipment_lookup, baseline, evaluate):
             if machine.get("capacity_method") not in methods:
                 fail(f"{label}: {parameter} is not used by this equipment's capacity calculation")
             try:
-                low, high = bounds(equipment_lookup[step.technology_id], parameter)
+                row = equipment_lookup[step.technology_id]
+                override = (equipment_overrides or {}).get((branch, getattr(step, "matrix_occurrence_id", None) or step.id))
+                low, high = bounds({**row, **override} if override else row, parameter)
             except ValueError as exc:
                 fail(f"{label}: {exc}")
             if machine.get("capacity_method") == "roll_cycle" and high > machine["available_minutes_day"]:

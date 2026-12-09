@@ -49,6 +49,7 @@ class ScenarioStore:
             scenario_id = len(self.scenarios) + 1
             self.scenarios[scenario_id] = {
                 "scenario_id": scenario_id,
+                "scenario_name": params["name"],
                 "owner_id": params["owner"],
                 "is_soa": False,
                 "route_json": json.loads(params["route"]),
@@ -60,6 +61,7 @@ class ScenarioStore:
             return None
         if sql.startswith("INSERT INTO public.scenario_result("):
             self.test.assertIn(params["id"], self.scenarios)
+            self.scenarios[params["id"]]["result_json"] = json.loads(params["result"])
             return None
         if sql.startswith("SELECT s.scenario_id,"):
             self.test.assertIn("s.interdependency_relationships", sql)
@@ -74,6 +76,28 @@ class ScenarioStore:
 
 
 class ScenarioInterdependencyTests(unittest.TestCase):
+    def test_saving_an_edited_route_creates_a_separate_snapshot(self):
+        user = scenario_routes.User(id="owner", username="offline", role="user")
+        store = ScenarioStore(self)
+        new_result = {**SIMULATION_RESULT, "capacity": {"required_good_cells_day": 8}}
+        with (
+            patch.object(scenario_routes, "engine", store),
+            patch.object(scenario_routes, "run", side_effect=[SIMULATION_RESULT, new_result]) as run,
+        ):
+            original = self.payload()
+            original_id = scenario_routes.save_scenario(original, user)["scenario_id"]
+            edited = original.configuration.model_copy(update={"plant_code": "Updated plant"})
+            fork = original.model_copy(update={"scenario_name": "Updated route", "configuration": edited})
+            new_id = scenario_routes.save_scenario(fork, user)["scenario_id"]
+            self.assertNotEqual(original_id, new_id)
+            self.assertEqual(run.call_args.args[0].plant_code, "Updated plant")
+            original_snapshot = scenario_routes.get_scenario(original_id, user)
+            edited_snapshot = scenario_routes.get_scenario(new_id, user)
+            self.assertEqual(original_snapshot["route_json"]["plant_code"], "P")
+            self.assertEqual(original_snapshot["result_json"], SIMULATION_RESULT)
+            self.assertEqual(edited_snapshot["scenario_name"], "Updated route")
+            self.assertEqual(edited_snapshot["result_json"], new_result)
+
     def payload(self, **fields):
         return scenario_routes.SaveScenario(
             scenario_name="Offline scenario",
