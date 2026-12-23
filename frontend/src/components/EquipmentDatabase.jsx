@@ -4,11 +4,31 @@ import { equipmentUnits } from "./equipmentUnits";
 const groups = [
   { id: "general", name: "Equipment Identity", description: "Machine identity, manufacturer and description" },
   { id: "process", name: "Process & Technology", description: "Process category, technology and operating mode" },
+  { id: "parameters", name: "Process Parameters", description: "Volumes, pressures, temperatures and measurement settings" },
   { id: "capacity", name: "Capacity & Timing", description: "Cycle time, batches, uptime and throughput" },
   { id: "utilities", name: "Energy & Utilities", description: "Electricity, gas and utility consumption" },
   { id: "economics", name: "Costs & Resources", description: "Investment, floor space, labour and operating costs" },
 ];
+const processParameters = new Set([
+  "container_volume",
+  "inert_gas_vacuum",
+  "foil_pre_tensioning",
+  "deposition_rate",
+  "chamber_length",
+  "line_pressure",
+  "roll_temperature",
+  "working_pressure",
+  "drying_temperature",
+  "fixation_force",
+  "placement_accuracy",
+  "gravimetric_measurement",
+  "wetting_time",
+  "evacuation_pressure",
+  "gassing_pressure",
+  "c_rate",
+]);
 function groupFor(key) {
+  if (processParameters.has(key)) return "parameters";
   const n = key.toLowerCase();
   if (/process|technology|category|environment|mode|unit/.test(n)) return "process";
   if (/capacity|cycle|batch|speed|throughput|uptime|availability|time|duration|shift|yield/.test(n)) return "capacity";

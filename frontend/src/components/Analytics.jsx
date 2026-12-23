@@ -1,5 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import axios from "axios";
+import SlurryDemandTable from "./SlurryDemandTable.jsx";
+import ElectrodeMaterialCarbon from "./ElectrodeMaterialCarbon.jsx";
+import ReferenceKpiComparison from "./ReferenceKpiComparison.jsx";
 import {
   ResponsiveContainer, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip,
   Legend, PieChart, Pie, Cell
@@ -31,10 +34,18 @@ function metric(result, path, fallback = 0) {
   return path.reduce((value, key) => value?.[key], result) ?? fallback;
 }
 
-export default function Analytics() {
+export default function Analytics({ userId }) {
+  const [reference] = useState(() => {
+    try { return JSON.parse(sessionStorage.getItem(`sota:${userId}:referenceScenario`)); }
+    catch { return null; }
+  });
+  const [draftCase] = useState(() => {
+    try { return JSON.parse(sessionStorage.getItem(`sota:${userId}:latestKpiCase`)); }
+    catch { return null; }
+  });
   const [scenarios, setScenarios] = useState([]);
-  const [selectedId, setSelectedId] = useState("");
-  const [scenario, setScenario] = useState(null);
+  const [selectedId, setSelectedId] = useState(draftCase ? "draft-case" : "");
+  const [scenario, setScenario] = useState(draftCase);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -49,7 +60,7 @@ export default function Analytics() {
       const { data } = await axios.get(`${API}/scenarios`);
       const rows = Array.isArray(data) ? data : [];
       setScenarios(rows);
-      if (rows.length) {
+      if (!draftCase && rows.length) {
         const id = rows[0].scenario_id;
         setSelectedId(String(id));
         await loadScenario(id);
@@ -76,6 +87,11 @@ export default function Analytics() {
   async function handleScenarioChange(event) {
     const id = event.target.value;
     setSelectedId(id);
+    if (id === "draft-case") {
+      setError("");
+      setScenario(draftCase);
+      return;
+    }
     await loadScenario(id);
   }
 
@@ -196,6 +212,9 @@ export default function Analytics() {
     const carbonSources = [
       { name: "Electricity", value: Number(result?.overall?.carbon?.electricity || 0) },
       { name: "Gas", value: Number(result?.overall?.carbon?.gas || 0) },
+      { name: "External processing", value: Number(result?.overall?.carbon?.external_processing || 0) },
+      { name: "Cathode materials", value: Number(result?.overall?.carbon?.cathode_materials?.nominal || 0) },
+      { name: "Anode materials", value: Number(result?.overall?.carbon?.anode_materials?.nominal || 0) },
     ].filter(x => x.value > 0);
 
     const cellCapacityKwh = Number(result?.product?.cell_capacity_kwh || 0);
@@ -276,11 +295,12 @@ export default function Analytics() {
       <div style={{ display: "flex", justifyContent: "space-between", gap: 24, alignItems: "flex-start", flexWrap: "wrap", marginBottom: 8 }}>
         <div>
           <h1 style={{ margin: 0, lineHeight: 1.05 }}>Manufacturing Analytics</h1>
-          <p style={{ margin: "10px 0 0", lineHeight: 1.4 }}>Explore cost, energy, carbon, capacity and material drivers from saved simulations.</p>
+          <p style={{ margin: "10px 0 0", lineHeight: 1.4 }}>Explore cost, energy, carbon, capacity and material drivers from your latest parameter case or saved simulations.</p>
         </div>
         <label>
           <strong>Scenario</strong><br />
           <select value={selectedId} onChange={handleScenarioChange} style={{ minWidth: 260, padding: 8 }}>
+            {draftCase && <option value="draft-case">Latest parameter case · {draftCase.scenario_name} (draft)</option>}
             {scenarios.map(s => (
               <option key={s.scenario_id} value={s.scenario_id}>
                 {s.scenario_name} · {s.line_type}
@@ -291,9 +311,13 @@ export default function Analytics() {
       </div>
 
       {error && <p style={{ padding: 12, border: "1px solid currentColor" }}>{error}</p>}
+      <ReferenceKpiComparison reference={reference} result={result} />
+      {result.simulation_case && <p>{result.simulation_case.name} · {result.simulation_case.applied.length} KPI parameter changes applied. {result.simulation_case.skipped.length > 0 && `Fields without a KPI mapping: ${result.simulation_case.skipped.map(change => change.field).join(", ")}.`}</p>}
       {!scenario && !error && <p>No saved scenarios yet. Run and save a simulation to populate Analytics.</p>}
 
       {scenario && <>
+        <SlurryDemandTable geometry={result.geometry} />
+        <ElectrodeMaterialCarbon carbon={result?.overall?.carbon} />
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 12, margin: "22px 0" }}>
           {[
             ["Total Cost", fmt(analytics.totalCost, 2), "€/day"],
@@ -442,7 +466,7 @@ export default function Analytics() {
             <ResponsiveContainer width="100%" height={320}>
               <PieChart>
                 <Pie data={analytics.carbonSources} dataKey="value" nameKey="name" outerRadius={105} label>
-                  {analytics.carbonSources.map((_, i) => <Cell key={i} fill={ENERGY_COLORS[i % ENERGY_COLORS.length]} />)}
+                  {analytics.carbonSources.map((_, i) => <Cell key={i} fill={COLORS[i % COLORS.length]} />)}
                 </Pie>
                 <Tooltip formatter={v => fmt(v, 2)} /><Legend />
               </PieChart>

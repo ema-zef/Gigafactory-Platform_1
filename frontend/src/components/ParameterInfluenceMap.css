@@ -1,0 +1,14 @@
+.influence-map-title { text-align: center; margin: 4px 0 18px; }
+.influence-map-title h2 { font-size: clamp(24px, 2.4vw, 34px); color: #101828; margin: 0 0 4px; line-height: 1.2; }
+.influence-map-title p { margin: 0; color: #344054; font-size: 16px; }
+.influence-map-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 16px; padding: 8px 0 12px; }
+.influence-map-controls label { display: flex; align-items: center; gap: 6px; }
+.influence-map-controls select { max-width: min(400px, 75vw); }
+.influence-map-chart { min-width: 0; overflow-x: auto; }
+.influence-map-selection { padding: 8px 12px; background: #eef4ff; border-radius: 6px; }
+.influence-legend-card { border: 1px solid #667085; border-radius: 5px; padding: 12px; background: #fff; }
+.influence-legend-card p { margin: 0 0 8px; }
+.influence-parameter-key { font-size: 1.5em; }
+.influence-parameter-key summary { cursor: pointer; font-weight: 600; }
+.influence-parameter-key ul { padding-left: 0; list-style: none; max-height: 240px; overflow: auto; }
+.influence-parameter-key li { overflow-wrap: anywhere; margin-top: 6px; }

@@ -25,6 +25,7 @@ from simulation.bottleneck import identify_bottleneck
 from simulation.environment import calculate_environment
 from simulation.uncertainty import run_uncertainty
 from simulation.parameter_overrides import apply_simulation_case
+from simulation.scientific_uncertainty import ScientificCaseSampler
 
 
 def load_simulation_inputs(request, user: User):
@@ -71,7 +72,17 @@ def run(request, user: User, inputs=None):
         inputs = load_simulation_inputs(request, user)
     product, product_material, production = inputs["product"], inputs["product_material"], inputs["production"]
     equipment_lookup = {int(key): row for key, row in inputs["equipment"].items()}
-    request, product, production, equipment_overrides, case_result = apply_simulation_case(request, product, production, equipment_lookup)
+    original_request, original_product, original_production = request, product, production
+    mode = getattr(request.uncertainty, "mode", "equipment") if request.uncertainty else "equipment"
+    scientific_sampler = None
+    if request.uncertainty and mode in ("scientific", "combined"):
+        try:
+            scientific_sampler = ScientificCaseSampler(request, product, production, equipment_lookup)
+            request = request.model_copy(update={"simulation_case": scientific_sampler.nominal_case})
+        except (ValueError, OverflowError) as error:
+            raise HTTPException(422, f"Scientific Monte Carlo: {error}") from error
+    request, product, production, equipment_overrides, case_result = apply_simulation_case(
+        request, product, production, equipment_lookup, allow_empty=scientific_sampler is not None)
     
     print(
         "PRODUCTION COLUMNS:",
@@ -83,21 +94,26 @@ def run(request, user: User, inputs=None):
          dict(production)
     )
 
-    # Validate the operating calendar loaded from Production_Configuration.
-    from math import isfinite
-    try:
-        raw_days = production["number_of_days_per_year"]
-        days_float = float(raw_days)
-        if not isfinite(days_float) or not days_float.is_integer():
-            raise ValueError("must be a whole number")
-        number_of_days_per_year = int(days_float)
-        if not 1 <= number_of_days_per_year <= 366:
-            raise ValueError("must be between 1 and 366")
-    except (KeyError, TypeError, ValueError) as exc:
-        raise HTTPException(
-            status_code=422,
-            detail=f"Invalid production_configuration.number_of_days_per_year: {exc}",
-        ) from exc
+    def operating_days(production):
+        # Validate each realization, including scientific calendar changes.
+        from math import isfinite
+        try:
+            raw_days = production["number_of_days_per_year"]
+            days_float = float(raw_days)
+            if not isfinite(days_float) or not days_float.is_integer():
+                raise ValueError("must be a whole number")
+            number_of_days_per_year = int(days_float)
+            if not 1 <= number_of_days_per_year <= 366:
+                raise ValueError("must be between 1 and 366")
+        except (KeyError, TypeError, ValueError) as exc:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Invalid production_configuration.number_of_days_per_year: {exc}",
+            ) from exc
+
+        return number_of_days_per_year
+
+    number_of_days_per_year = operating_days(production)
 
     route = (
         request.cathode_route
@@ -114,9 +130,18 @@ def run(request, user: User, inputs=None):
     }
     environment_configs = inputs["environments"]
 
-    def evaluate(samples=None):
-        return _run_once(request, product, product_material, production, number_of_days_per_year,
-                         requested_environment_types, environment_configs, equipment_lookup, samples, equipment_overrides)
+    def evaluate(samples=None, sampled_case=None):
+        if sampled_case is None:
+            return _run_once(request, product, product_material, production, number_of_days_per_year,
+                             requested_environment_types, environment_configs, equipment_lookup, samples, equipment_overrides)
+        # Start each realization from the original frozen/configurator rows,
+        # not from a previous realization or the already-overridden nominal case.
+        sampled_request, sampled_product, sampled_production, sampled_overrides, _ = apply_simulation_case(
+            original_request.model_copy(update={"simulation_case": sampled_case}), original_product,
+            original_production, equipment_lookup, allow_empty=True)
+        return _run_once(sampled_request, sampled_product, product_material, sampled_production,
+                         operating_days(sampled_production), requested_environment_types, environment_configs,
+                         equipment_lookup, samples, sampled_overrides)
 
     try:
         baseline = evaluate()
@@ -125,10 +150,7 @@ def run(request, user: User, inputs=None):
             raise
         raise HTTPException(422, f"The parameter case cannot be simulated: {error}") from error
     if getattr(request, "uncertainty", None) is not None:
-        if equipment_overrides:
-            baseline["uncertainty"] = run_uncertainty(request, equipment_lookup, baseline, evaluate, equipment_overrides)
-        else:
-            baseline["uncertainty"] = run_uncertainty(request, equipment_lookup, baseline, evaluate)
+        baseline["uncertainty"] = run_uncertainty(request, equipment_lookup, baseline, evaluate, equipment_overrides, scientific_sampler)
     if case_result is not None:
         baseline["simulation_case"] = case_result
     if reference_id is not None:

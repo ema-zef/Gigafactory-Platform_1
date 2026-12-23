@@ -3,6 +3,12 @@ import json
 from fastapi import HTTPException
 from sqlalchemy import text
 from database import engine
+from equipment_parameters import (
+    EQUIPMENT_PARAMETERS, normalize_equipment_parameters, equipment_values_for_json,
+)
+from product_parameters import (
+    PRODUCT_PARAMETERS, normalize_product_parameters, product_values_for_json,
+)
 from interdependency_parameters import (
     ELIGIBILITY_TABLES,
     default_eligibility,
@@ -58,6 +64,10 @@ def visible_rows(table, user):
                     if record[pk] not in seen:
                         result.append({**{k:v for k,v in record.items() if k != 'owner_id'}, 'is_sota': True, 'read_only': True, 'sota_line_type': publication['line_type']})
                         seen.add(record[pk])
+        if table == "equipment":
+            return [equipment_values_for_json(row) for row in result]
+        if table == "product_configuration":
+            return [product_values_for_json(row) for row in result]
         return result
 
 
@@ -116,6 +126,11 @@ def clean_payload(conn, table, payload):
             allowed.keys(),
             result["interdependency_parameters"],
         )
+
+    if table == "equipment":
+        result = normalize_equipment_parameters(result)
+    elif table == "product_configuration":
+        result = normalize_product_parameters(result)
 
     return result
 
@@ -232,7 +247,11 @@ def delete(table, record_id, user):
 def schema(table):
     with engine.connect() as conn:
         pk, _ = TABLES[table]
-        return {'columns': [dict(v) for k,v in columns(conn,table).items() if k != 'owner_id']}
+        return {'columns': [
+            {**dict(v), **(EQUIPMENT_PARAMETERS.get(k, {}) if table == 'equipment'
+                          else PRODUCT_PARAMETERS.get(k, {}) if table == 'product_configuration' else {})}
+            for k, v in columns(conn, table).items() if k != 'owner_id'
+        ]}
 
 
 def options(table, user):

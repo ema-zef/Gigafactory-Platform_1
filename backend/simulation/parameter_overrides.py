@@ -28,7 +28,7 @@ SIMULATION_FIELDS = {
 }
 
 
-def apply_simulation_case(request, product, production, equipment):
+def apply_simulation_case(request, product, production, equipment, *, allow_empty=False):
     case = getattr(request, "simulation_case", None)
     if case is None:
         return request, product, production, {}, None
@@ -73,7 +73,7 @@ def apply_simulation_case(request, product, production, equipment):
             row[field] = value
         applied.append(change.model_dump())
 
-    if not applied:
+    if not applied and not allow_empty:
         reject("This case changes no fields used by the KPI simulation.")
     request = request.model_copy(update={f"{branch}_route": route for branch, route in routes.items()})
     return request, product, production, equipment_overrides, {"name": case.name, "applied": applied, "skipped": skipped}

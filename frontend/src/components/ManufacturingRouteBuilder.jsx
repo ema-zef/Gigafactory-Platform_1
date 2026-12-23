@@ -1,19 +1,78 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import axios from "axios";
-import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend } from "recharts";
+import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip } from "recharts";
+
 
 import "./ManufacturingRouteBuilder.css";
+
 import SimulationResultsPanel from "./SimulationResultsPanel";
+import ReferenceKpiComparison from "./ReferenceKpiComparison.jsx";
+import { buildInterdependencySteps, buildOccurrenceEquipmentParameters } from "./interdependencyMatrix";
+import InterdependencyMatrix from "./InterdependencyMatrix.jsx";
+import ScenarioInfluenceStudy from "./ScenarioInfluenceStudy.jsx";
+import { useScenarioInfluenceStudy } from "./useScenarioInfluenceStudy.js";
 import { RouteUncertainty, UncertaintyResults } from "./RouteUncertainty.jsx";
+import { usesScientificUncertainty, usesEquipmentUncertainty, physicalReferenceKey, scientificReferencePayload } from "./scientificMonteCarlo.js";
+import RouteSectionDisclosure from "./RouteSectionDisclosure.jsx";
+import { matrixWeightIssues, matrixWeightIssueMessage } from "./matrixWeightValidation.js";
 import { DEFAULT_UNCERTAINTY, eligibleParameter } from "./routeUncertainty";
+import { resolveDraftSimulation, scenarioNameIssue } from "./scenarioDraft.js";
+import { isSavedScenarioReference, savedScenarioReference, simulationReferenceFor, cellCapacityCaseCheck, canCompareReference } from "./scenarioReference.js";
+
+
+function isRecord(value) {
+    return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+async function fetchScenarios(api, signal) {
+    try {
+        const { data } = await axios.get(`${api}/scenarios`, { signal });
+        return Array.isArray(data) ? data.filter(isRecord) : [];
+    } catch (error) {
+        if (!signal?.aborted) console.error("Loading scenarios failed", error);
+        return null;
+    }
+}
+
+function readDraftJson(storage, key, isValid, fallback) {
+    try {
+        const value = JSON.parse(storage.getItem(key));
+        if (isValid(value)) return value;
+    } catch (error) {
+        console.warn("Could not restore route draft:", key, error);
+    }
+    return fallback();
+}
+
+function usePersistDraft(storage, key, value, json = false) {
+    useEffect(() => {
+        try {
+            storage.setItem(key, json ? JSON.stringify(value) : value);
+        } catch (error) {
+            console.warn("Could not persist route draft:", key, error);
+        }
+    }, [storage, key, value, json]);
+}
 
 export default function ManufacturingRouteBuilder({ user }) {
-    // Per-account, per-browser route drafts; never restore another account's draft.
-    const storage = {
-      getItem: key => sessionStorage.getItem(`sota:${user.id}:${key}`),
-      setItem: (key, value) => sessionStorage.setItem(`sota:${user.id}:${key}`, value),
-      removeItem: key => sessionStorage.removeItem(`sota:${user.id}:${key}`),
-    };
+    return <AccountRouteBuilder key={user.id} user={user} />;
+}
+
+function AccountRouteBuilder({ user }) {
+    // Keep each account's draft and matrix storage isolated.
+    const accountId = user.id;
+    const storage = useMemo(() => ({
+        getItem: key => {
+            try {
+                return sessionStorage.getItem(`sota:${accountId}:${key}`);
+            } catch (error) {
+                console.warn("Could not read route draft:", key, error);
+                return null;
+            }
+        },
+        setItem: (key, value) => sessionStorage.setItem(`sota:${accountId}:${key}`, value),
+        removeItem: key => sessionStorage.removeItem(`sota:${accountId}:${key}`),
+    }), [accountId]);
 
     /* =====================================================
        API
@@ -29,11 +88,30 @@ export default function ManufacturingRouteBuilder({ user }) {
 
 const [plantOptions, setPlantOptions] = useState([]);
 const [productOptions, setProductOptions] = useState([]);
-const [selectedPlant, setSelectedPlant] = useState("");
-const [selectedProduct, setSelectedProduct] = useState("");
+const [productionRecords, setProductionRecords] = useState([]);
+const [productRecords, setProductRecords] = useState([]);
+const [selectedPlant, setSelectedPlant] = useState(() => storage.getItem("selectedPlant") ?? "");
+const [selectedProduct, setSelectedProduct] = useState(() => storage.getItem("selectedProduct") ?? "");
 
-/* Prevent saving before the initial restore is complete */
-const [isLoaded, setIsLoaded] = useState(false);
+const selectedProductionRecord =
+    productionRecords.find(
+        record => String(record.id) === selectedPlant
+    ) ?? null;
+
+const selectedProductRecord =
+    productRecords.find(
+        record => String(record.row_id ?? record.id) === selectedProduct
+    ) ?? null;
+
+const [activeRouteId, setActiveRouteId] = useState(
+    () => storage.getItem("activeRouteId") || crypto.randomUUID()
+);
+
+const [matrixRelationships, setMatrixRelationships] = useState([]);
+
+const [matrixRefreshKey, setMatrixRefreshKey] = useState(0);
+const [scientificSnapshot, setScientificSnapshot] = useState(null);
+const [loadedMatrixSnapshot, setLoadedMatrixSnapshot] = useState(null);
 
     /* =====================================================
        Equipment
@@ -42,132 +120,124 @@ const [isLoaded, setIsLoaded] = useState(false);
     const [equipmentOptions, setEquipmentOptions] = useState([]);
 
 useEffect(() => {
+    let active = true;
 
-    Promise.all([
-        loadEquipment(),
-        loadPlants(),
-        loadProducts()
-    ]);
-
-}, []);
-
-    async function loadEquipment() {
-
-    try {
-
-        const res = await axios.get(`${API}/equipment`);
-
-        console.log("Equipment loaded:", res.data);
-
-        setEquipmentOptions(res.data ?? []);
-
+    async function loadOptions(endpoint, setOptions) {
+        try {
+            const { data } = await axios.get(`${API}/${endpoint}`);
+            if (active) setOptions(Array.isArray(data) ? data.filter(isRecord) : []);
+        } catch (error) {
+            if (active) {
+                console.error("Route options load failed:", endpoint, error);
+                setOptions([]);
+            }
+        }
     }
 
-    catch (err) {
+    loadOptions("equipment", setEquipmentOptions);
+    loadOptions("production_configuration/selectable", setPlantOptions);
+    loadOptions("product_configuration/selectable", setProductOptions);
+    return () => { active = false; };
+}, [API]);
 
-        console.error("Equipment load failed:", err);
+useEffect(() => {
+    async function loadProductionRecords() {
+        try {
+            const res = await axios.get(
+                `${API}/production_configuration`
+            );
 
-        setEquipmentOptions([]);
-
+            setProductionRecords(
+                Array.isArray(res.data) ? res.data : []
+            );
+        } catch (err) {
+            console.error("Production records load failed:", err);
+            setProductionRecords([]);
+        }
     }
 
-}
+    async function loadProductRecords() {
+        try {
+            const res = await axios.get(
+                `${API}/product_configuration`
+            );
 
-async function loadPlants() {
-
-    try {
-
-        const res = await axios.get(
-            `${API}/production_configuration/selectable`
-        );
-
-        console.log("Plants loaded:", res.data);
-
-        setPlantOptions(
-            Array.isArray(res.data)
-                ? res.data
-                : []
-        );
-
+            setProductRecords(
+                Array.isArray(res.data) ? res.data : []
+            );
+        } catch (err) {
+            console.error("Product records load failed:", err);
+            setProductRecords([]);
+        }
     }
 
-    catch (err) {
-
-        console.error("Plant load failed:", err);
-
-        setPlantOptions([]);
-
-    }
-
-}
-
-async function loadProducts() {
-
-    try {
-
-        const res = await axios.get(
-            `${API}/product_configuration/selectable`
-        );
-
-        console.log("Products loaded:", res.data);
-
-        setProductOptions(
-            Array.isArray(res.data)
-                ? res.data
-                : []
-        );
-
-    }
-
-    catch (err) {
-
-        console.error("Product load failed:", err);
-
-        setProductOptions([]);
-
-    }
-
-}
+    loadProductionRecords();
+    loadProductRecords();
+}, [API]);
 
     /* =====================================================
        Simulation
     ===================================================== */
 
 
-    const [simulationResults, setSimulationResults] = useState([]);
-    const [lastRunKey, setLastRunKey] = useState(null);
-    const [uncertaintyOptions, setUncertaintyOptions] = useState({...DEFAULT_UNCERTAINTY});
+    const [simulationResults, setSimulationResults] = useState(() =>
+        readDraftJson(storage, "simulationResults", value => isRecord(value) || Array.isArray(value), () => [])
+    );
+    const [lastRun, setLastRun] = useState(null);
+    const [simulationCase, setSimulationCase] = useState(() => readDraftJson(storage, "simulationCase", isRecord, () => null));
+    const [kpiRunPending,setKpiRunPending]=useState(()=>readDraftJson(storage,"kpiRunPending",value=>typeof value==="boolean",()=>false));
+    const [referenceScenario, setReferenceScenario] = useState(() => readDraftJson(storage, "referenceScenario", value => isRecord(value) && !!value.id, () => null));
+    const [uncertaintyOptions, setUncertaintyOptions] = useState(() =>
+        readDraftJson(storage, "uncertaintyOptions", value => isRecord(value) && typeof value.enabled === "boolean", () => ({...DEFAULT_UNCERTAINTY})));
     const [simulationRunning, setSimulationRunning] = useState(false);
     const [savedScenarios, setSavedScenarios] = useState([]);
     const [scenarioName, setScenarioName] = useState("");
+    const [sourceScenarioName, setSourceScenarioName] = useState(() => storage.getItem("sourceScenarioName") ?? "");
     const [lineType, setLineType] = useState("Gigafactory");
     const [scenarioBusy, setScenarioBusy] = useState(false);
+    const [scenarioLoading, setScenarioLoading] = useState(false);
     const [compareA, setCompareA] = useState("");
     const [compareB, setCompareB] = useState("");
     const [comparison, setComparison] = useState(null);
 
 
     async function refreshScenarios() {
-        try {
-            const response = await axios.get(`${API}/scenarios`);
-            setSavedScenarios(response.data ?? []);
-        } catch (error) {
-            console.error("Loading scenarios failed", error);
-        }
+        const scenarios = await fetchScenarios(API);
+        if (scenarios) setSavedScenarios(scenarios);
     }
 
-    useEffect(() => { refreshScenarios(); }, []);
+    useEffect(() => {
+        const controller = new AbortController();
+        fetchScenarios(API, controller.signal).then(scenarios => {
+            if (scenarios && !controller.signal.aborted) setSavedScenarios(scenarios);
+        });
+        return () => controller.abort();
+    }, [API]);
 
     async function loadScenario(id) {
-        if (!id) return;
+        if (!id || scenarioBusy || scenarioLoading || simulationRunning) return;
+        setScenarioLoading(true);
         try {
             const { data } = await axios.get(`${API}/scenarios/${id}`);
             const config = data.route_json;
-            if (!config || !data.result_json) throw new Error("Incomplete scenario snapshot");
-            setSelectedPlant(String(config.plant_id));
-            setSelectedProduct(String(config.product_id));
+	if (!config || !data.result_json) throw new Error("Incomplete scenario snapshot");
+
+const scenarioRouteId = `scenario:${id}`;
+// Hydrate from the response directly; browser storage is only a draft cache.
+setLoadedMatrixSnapshot({
+    routeId: scenarioRouteId,
+    relationships: data.interdependency_relationships ?? [],
+});
+setMatrixRelationships(null);
+setActiveRouteId(scenarioRouteId);
+setMatrixRefreshKey((previous) => previous + 1);
+
+	setSelectedPlant(String(config.plant_id));
+	setSelectedProduct(String(config.product_id));
+
             const restore = steps => steps?.length ? steps.map(step => ({
                 ...step, id: crypto.randomUUID(),
+                matrix_occurrence_id: step.matrix_occurrence_id || step.id || crypto.randomUUID(),
                 equipment_id: step.equipment_id ?? step.technology_id,
                 environment: step.environment ?? "none",
                 execution_mode: step.execution_mode ?? "in_house",
@@ -177,11 +247,31 @@ async function loadProducts() {
             setAssemblySteps(restore(config.assembly_route));
             setUncertaintyOptions(config.uncertainty ? {enabled:true, ...config.uncertainty} : {...DEFAULT_UNCERTAINTY});
             setSimulationResults(data.result_json);
-            // Loaded snapshots are viewable; rerun before saving them as a new scenario.
-            setLastRunKey(null);
+            setSimulationCase(config.simulation_case ?? null);
+            setKpiRunPending(false);
+            setSourceScenarioName(data.scenario_name ?? "");
+            setScenarioName("");
+            setLineType(data.line_type ?? "Gigafactory");
+            setLastRun(null);
             setComparison(null);
         } catch (error) {
             alert(error.response?.data?.detail || error.message || "Unable to load scenario");
+        } finally {
+            setScenarioLoading(false);
+        }
+    }
+
+    async function loadSavedReference(id) {
+        if (!id || scenarioBusy || scenarioLoading || simulationRunning) return;
+        setScenarioLoading(true);
+        try {
+            // Do not call loadScenario: R0 is a second, read-only snapshot.
+            const { data } = await axios.get(`${API}/scenarios/${id}`);
+            setReferenceScenario(savedScenarioReference(data, id));
+        } catch (error) {
+            alert(error.response?.data?.detail || error.message || "Unable to load reference scenario.");
+        } finally {
+            setScenarioLoading(false);
         }
     }
 
@@ -189,6 +279,7 @@ async function loadProducts() {
         if (!window.confirm("Delete this saved scenario and its results?")) return;
         try {
             await axios.delete(`${API}/scenarios/${id}`);
+            setReferenceScenario(previous => isSavedScenarioReference(previous) && previous.scenarioId === String(id) ? null : previous);
             setComparison(null);
             await refreshScenarios();
         } catch (error) {
@@ -267,35 +358,24 @@ async function loadProducts() {
        Manufacturing Routes
     ===================================================== */
 
-    const [cathodeSteps, setCathodeSteps] = useState([
+    const restoreSteps = (key, defaultCount) =>
+        readDraftJson(storage, key, value => Array.isArray(value) && value.every(isRecord),
+            () => Array.from({ length: defaultCount }, createStep));
 
-        createStep(),
-        createStep(),
-        createStep(),
-        createStep(),
-        createStep()
+    const [cathodeSteps, setCathodeSteps] = useState(() => restoreSteps("cathodeRoute", 5));
+    const [anodeSteps, setAnodeSteps] = useState(() => restoreSteps("anodeRoute", 5));
+    const [assemblySteps, setAssemblySteps] = useState(() => restoreSteps("assemblyRoute", 4));
 
-    ]);
-
-    const [anodeSteps, setAnodeSteps] = useState([
-
-        createStep(),
-        createStep(),
-        createStep(),
-        createStep(),
-        createStep()
-
-    ]);
-
-    const [assemblySteps, setAssemblySteps] = useState([
-
-        createStep(),
-        createStep(),
-        createStep(),
-        createStep()
-
-    ]);
-	
+    // Independent matrix view of configured in-house manufacturing steps.
+    // Preserve each step UUID, branch, and original route position.
+    const interdependencySteps = buildInterdependencySteps(
+    {
+        cathode: cathodeSteps,
+        anode: anodeSteps,
+        assembly: assemblySteps,
+    },
+    equipmentOptions
+);
 
     const purchaseElectrode = (side) => {
         const setSteps = side === "cathode" ? setCathodeSteps : setAnodeSteps;
@@ -311,149 +391,58 @@ async function loadProducts() {
             transport_eur_per_unit: 0,
             emissions_kgco2e_per_unit: 0,
         }]);
-        setLastRunKey(null);
+        setLastRun(null);
     };
 
     const payloadSteps = steps => steps.map(step => {
         const {uncertainty_parameter, ...rest} = step;
-        return {...rest, process_category: String(step.process_category ?? "").trim().toUpperCase(),
-            ...(uncertaintyOptions.enabled && uncertainty_parameter ? {uncertainty_parameter} : {})};
+        return {...rest, matrix_occurrence_id: step.matrix_occurrence_id || step.id, process_category: String(step.process_category ?? "").trim().toUpperCase(),
+            ...(uncertaintyOptions.enabled && usesEquipmentUncertainty(uncertaintyOptions) && uncertainty_parameter ? {uncertainty_parameter} : {})};
     }).filter(step => (step.execution_mode && step.execution_mode !== "in_house") || step.equipment_id != null);
-    const routePayload = () => ({
+    const routeDraft = {
         plant_id: Number(selectedPlant),
         product_id: Number(selectedProduct),
-        plant_code: plantOptions.find(p => p.id === Number(selectedPlant))?.code || '',
-        product_code: productOptions.find(p => p.id === Number(selectedProduct))?.code || '', 
         cathode_route: payloadSteps(cathodeSteps),
         anode_route: payloadSteps(anodeSteps),
         assembly_route: payloadSteps(assemblySteps),
-        ...(uncertaintyOptions.enabled ? {uncertainty:{iterations:uncertaintyOptions.iterations,seed:uncertaintyOptions.seed === "" ? 42 : uncertaintyOptions.seed}} : {}),
+        ...(simulationCase ? { simulation_case: simulationCase } : {}),
+        ...(uncertaintyOptions.enabled ? {uncertainty:{...(usesScientificUncertainty(uncertaintyOptions) ? {mode:uncertaintyOptions.mode} : {}),iterations:uncertaintyOptions.iterations,seed:uncertaintyOptions.seed === "" ? 42 : uncertaintyOptions.seed}} : {}),
+    };
+
+    const { simulation_case: selectedCase, ...referenceDraft } = routeDraft;
+    const referenceRouteKey = JSON.stringify([activeRouteId, referenceDraft]);
+    const simulationReference = simulationReferenceFor(referenceScenario);
+    const studySnapshotKey = `${activeRouteId}:${matrixRefreshKey}`;
+    const jointContextKey = JSON.stringify([studySnapshotKey, simulationCase, simulationReference?.id ?? null]);
+    const scenarioStudy = useScenarioInfluenceStudy({
+        referenceScenario, storage, snapshot: scientificSnapshot, snapshotKey: studySnapshotKey, jointContextKey,
+        simulationCase, scenarioName: sourceScenarioName,
+        master: { equipment: equipmentOptions, production: productionRecords, products: productRecords },
+        busy: simulationRunning || scenarioBusy || scenarioLoading,
     });
+    // Selecting a saved comparison does not change the simulation inputs or
+    // invalidate an otherwise current run. Captured references still do.
+    const currentRouteKey = JSON.stringify([referenceRouteKey, selectedCase, simulationReference?.id]);
 	
-    const currentRouteKey = JSON.stringify(routePayload());
+    const pendingKpiResult=kpiRunPending||!!(selectedCase&&simulationResults?.simulation_case?.name!==selectedCase.name);
+    const capacityCheck=cellCapacityCaseCheck(selectedCase,simulationResults,pendingKpiResult);
+    const visibleSimulationResults=pendingKpiResult?null:simulationResults;
+    const canSaveScenario = Boolean(!pendingKpiResult && lastRun?.key === currentRouteKey &&
+        simulationResults?.technologies?.length);
+    const nameIssue = scenarioNameIssue(scenarioName, sourceScenarioName, savedScenarios);
 	
-    const canSaveScenario = Boolean(lastRunKey && lastRunKey === currentRouteKey &&
-        simulationResults?.technologies?.length);	
-	
-	useEffect(() => {
-
-    const savedPlant = storage.getItem("selectedPlant");
-    const savedProduct = storage.getItem("selectedProduct");
-    if (savedPlant) setSelectedPlant(savedPlant);
-
-    if (savedProduct) setSelectedProduct(savedProduct);
-
-    const savedCathode = storage.getItem("cathodeRoute");
-    const savedAnode = storage.getItem("anodeRoute");
-    const savedAssembly = storage.getItem("assemblyRoute");
-
-    if (savedCathode)
-        setCathodeSteps(JSON.parse(savedCathode));
-
-    if (savedAnode)
-        setAnodeSteps(JSON.parse(savedAnode));
-
-    if (savedAssembly)
-        setAssemblySteps(JSON.parse(savedAssembly));
-  
-	const savedSimulation = 
-	    storage.getItem("simulationResults");
-
-    if (savedSimulation) 
-        setSimulationResults(
-            JSON.parse(savedSimulation)
-	    );
-
-    try {
-        const saved = JSON.parse(storage.getItem("uncertaintyOptions"));
-        if (saved && typeof saved.enabled === "boolean") setUncertaintyOptions(saved);
-    } catch { /* Invalid older draft: keep deterministic defaults. */ }
-    setIsLoaded(true);
-   
-}, []);
-
-useEffect(() => {
-
-    if (!isLoaded) return;
-	
-	storage.setItem(
-        "selectedPlant",
-        selectedPlant
-    );
-
-}, [selectedPlant, isLoaded]);
-
-useEffect(() => {
- 
-    if (!isLoaded) return;
- 
-    storage.setItem(
-        "selectedProduct",
-        selectedProduct
-    );
-
-}, [selectedProduct, isLoaded]);
-
-
-useEffect(() => {
-
-    if (!isLoaded) return;
-	
-	storage.setItem(
-
-        "cathodeRoute",
-
-        JSON.stringify(cathodeSteps)
-
-    );
-
-}, [cathodeSteps, isLoaded]);
-
-useEffect(() => {
-
-   if (!isLoaded) return;
-
-   storage.setItem(
-
-        "anodeRoute",
-
-        JSON.stringify(anodeSteps)
-
-    );
-
-}, [anodeSteps, isLoaded]);
-
-useEffect(() => {
-
-    if (!isLoaded) return;
-	
-	storage.setItem(
-
-        "assemblyRoute",
-
-        JSON.stringify(assemblySteps)
-
-    );
-
-}, [assemblySteps, isLoaded]);
-
-useEffect(() => {
-
-    if (!isLoaded) return;
-
-    storage.setItem(
-
-        "simulationResults",
-
-        JSON.stringify(simulationResults)
-
-    );
-
-}, [simulationResults, isLoaded]);
-
-useEffect(() => {
-    if (isLoaded) storage.setItem("uncertaintyOptions", JSON.stringify(uncertaintyOptions));
-}, [uncertaintyOptions, isLoaded]);
+    usePersistDraft(storage, "activeRouteId", activeRouteId);
+    usePersistDraft(storage, "sourceScenarioName", sourceScenarioName);
+    usePersistDraft(storage, "selectedPlant", selectedPlant);
+    usePersistDraft(storage, "selectedProduct", selectedProduct);
+    usePersistDraft(storage, "cathodeRoute", cathodeSteps, true);
+    usePersistDraft(storage, "anodeRoute", anodeSteps, true);
+    usePersistDraft(storage, "assemblyRoute", assemblySteps, true);
+    usePersistDraft(storage, "simulationResults", simulationResults, true);
+    usePersistDraft(storage, "simulationCase", simulationCase, true);
+    usePersistDraft(storage,"kpiRunPending",kpiRunPending,true);
+    usePersistDraft(storage, "referenceScenario", referenceScenario, true);
+    usePersistDraft(storage, "uncertaintyOptions", uncertaintyOptions, true);
 
     /* =====================================================
        Helpers
@@ -578,22 +567,63 @@ useEffect(() => {
 ===================================================== */
 
 async function saveScenario() {
+    if (scenarioBusy || scenarioLoading || simulationRunning) return;
     if (!canSaveScenario) {
         alert("Run Simulation for the current route before saving a scenario.");
         return;
     }
-    if (!scenarioName.trim()) {
-        alert("Enter a scenario name before saving.");
+
+    if (
+        matrixRelationships?.routeId !== activeRouteId ||
+        !Array.isArray(matrixRelationships.relationships)
+    ) {
+        alert("Matrix relationships are not synchronized with the active route. Please wait and try again.");
+        return;
+    }
+
+    const weightIssues = matrixWeightIssues(matrixRelationships.relationships);
+    if (weightIssues.length) {
+        const parameters = new Map(buildOccurrenceEquipmentParameters(interdependencySteps).map(option => [option.value, option]));
+        alert(matrixWeightIssueMessage(weightIssues, parameters));
+        return;
+    }
+
+    if (nameIssue) {
+        alert(nameIssue);
         return;
     }
     setScenarioBusy(true);
     try {
-        const response = await axios.post(`${API}/scenarios`, {
-            scenario_name: scenarioName.trim(),
-            line_type: lineType,
-            configuration: routePayload(),
-        });
+        // Older deployed backends would silently discard weight and occurrence
+        // fields. Do not send a weighted save until the server advertises support.
+        if (matrixRelationships.relationships.length) {
+            try {
+                const { data } = await axios.get(`${API}/scenarios/capabilities`);
+                if (!data?.occurrence_contribution_weights) throw new Error("Unsupported");
+                if (matrixRelationships.relationships.some(edge => edge.weight_uncertainty > 0) && !data?.contribution_weight_uncertainty) {
+                    alert("The staging backend does not yet support saved weight uncertainty. Your matrix remains in the current browser draft; update the backend before saving this scenario.");
+                    return;
+                }
+                if (matrixRelationships.relationships.some(edge => edge.sensitivity_category) && !data?.relationship_sensitivity_categories) {
+                    alert("The staging backend does not yet support saved sensitivity categories. Your matrix remains in the current browser draft; update the backend before saving this scenario.");
+                    return;
+                }
+            } catch {
+                alert("The staging backend does not yet support saved contribution weights. Your matrix remains in the current browser draft; the backend must be updated before saving this weighted scenario.");
+                return;
+            }
+        }
+const response = await axios.post(`${API}/scenarios`, {
+    scenario_name: scenarioName.trim(),
+    line_type: lineType,
+    configuration: lastRun.payload,
+    interdependency_relationships:
+        matrixRelationships?.routeId === activeRouteId
+            ? matrixRelationships.relationships
+            : [],
+});
         setSimulationResults(response.data.result);
+        setSourceScenarioName(scenarioName.trim());
         setScenarioName("");
         await refreshScenarios();
         alert("Scenario saved successfully.");
@@ -630,7 +660,11 @@ function resetRoute() {
     ]);
 
     setSimulationResults([]);
-    setLastRunKey(null);
+    setSimulationCase(null);
+    setKpiRunPending(false);
+    setLastRun(null);
+    setSourceScenarioName("");
+    setScenarioName("");
     setComparison(null);
     setUncertaintyOptions({...DEFAULT_UNCERTAINTY});
 	
@@ -643,10 +677,17 @@ function resetRoute() {
 
 }
 
-async function handleRunSimulation() {
-    if (simulationRunning) return;
+function chooseKpiCase(nextCase) {
+    if (simulationRunning || scenarioBusy || scenarioLoading) return;
+    setSimulationCase(nextCase);
+    setKpiRunPending(true);
+    setLastRun(null);
+}
+
+async function handleRunSimulation(asReference = false) {
+    if (simulationRunning || scenarioBusy || scenarioLoading) return;
     const runKey = currentRouteKey;
-    setLastRunKey(null);
+    setLastRun(null);
 
     if (!selectedPlant || !selectedProduct) {
 
@@ -658,15 +699,58 @@ async function handleRunSimulation() {
 
     }
 
-    const payload = routePayload();
+    setSimulationRunning(true);
+    try {
+    const scientificMode=usesScientificUncertainty(routeDraft.uncertainty);
+    if(scientificMode) {
+        if(asReference) throw new Error("Capture R0 with Monte Carlo off or equipment-only. Scientific uncertainty belongs to a selected analysed case.");
+        if(!selectedCase?.scientific_model) throw new Error(selectedCase?.scientificUncertaintyIssue || "Capture a new simple or simultaneous scientific result, then select Use in KPI simulation.");
+        const {data:capabilities} = await axios.get(`${API}/scenarios/capabilities`);
+        if(!capabilities?.scientific_monte_carlo) throw new Error("The staging backend needs the scientific Monte Carlo update before this mode can run.");
+    } else if(!asReference && selectedCase && !selectedCase.changes?.length) {
+        throw new Error("This case has no nominal KPI changes. Select scientific uncertainty to evaluate its possible variations.");
+    }
+    const checkScientificResponse=result=>{
+        if(scientificMode && (result?.uncertainty?.mode!==routeDraft.uncertainty.mode || !result.uncertainty.scientific || result.uncertainty.iterations!==routeDraft.uncertainty.iterations))
+            throw new Error("The backend did not confirm the requested scientific Monte Carlo experiment.");
+    };
+    if (!asReference && simulationReference) {
+        const oldPhysical=physicalReferenceKey(simulationReference.routeKey);
+        const samePhysical=oldPhysical!==null && oldPhysical===physicalReferenceKey(referenceRouteKey);
+        if (simulationReference.routeKey !== referenceRouteKey && !(scientificMode&&samePhysical)) throw new Error("The route or settings changed. Change the Reference Scenario before running this draft.");
+        const basePayload=scientificMode?scientificReferencePayload(simulationReference,routeDraft):simulationReference.payload;
+        const payload = { ...basePayload, ...(selectedCase ? { simulation_case: selectedCase } : {}), reference_token: simulationReference.token };
+        const { data } = await axios.post(`${API}/simulation/run`, payload);
+        if (data.result?.reference_scenario_id !== simulationReference.id) throw new Error("The simulation could not verify the current Reference Scenario.");
+        if (selectedCase&&data.result?.simulation_case?.name!==selectedCase.name) throw new Error("The simulation did not confirm the selected KPI case. Run it again.");
+        checkScientificResponse(data.result);
+        setSimulationResults(data.result);
+        setKpiRunPending(false);
+        setLastRun({ key: runKey, payload });
+        if (selectedCase) storage.setItem("latestKpiCase", JSON.stringify({ scenario_name: selectedCase.name, result_json: data.result }));
+        return;
+    }
+    if (!asReference && selectedCase) {
+        const { data } = await axios.get(`${API}/scenarios/capabilities`);
+        if (!data?.kpi_parameter_cases) throw new Error("This backend does not yet support parameter cases in KPI simulations.");
+    }
+    const [equipment, plants, products] = await Promise.all([
+        axios.get(`${API}/equipment`).then(response => response.data),
+        axios.get(`${API}/production_configuration/selectable`).then(response => response.data),
+        axios.get(`${API}/product_configuration/selectable`).then(response => response.data),
+    ]);
+    const payload = resolveDraftSimulation(asReference ? referenceDraft : routeDraft, { equipment, plants, products });
+    setEquipmentOptions(equipment);
+    setPlantOptions(plants);
+    setProductOptions(products);
     if (payload.uncertainty) {
         const selected = [payload.cathode_route,payload.anode_route,payload.assembly_route].flat().filter(step=>step.uncertainty_parameter);
-        if (!selected.length) { alert("Select at least one eligible process step for uncertainty analysis."); return; }
+        if (usesEquipmentUncertainty(payload.uncertainty) && !selected.length) { alert("Select at least one eligible process step for equipment uncertainty analysis."); return; }
         if (!Number.isInteger(payload.uncertainty.seed) || payload.uncertainty.seed < 0 || payload.uncertainty.seed > 4294967295) {
             alert("Random seed must be a whole number between 0 and 4294967295."); return;
         }
         for (const step of selected) {
-            const parameter = eligibleParameter(equipmentOptions.find(e=>String(e.id)===String(step.equipment_id ?? step.technology_id)));
+            const parameter = eligibleParameter(equipment.find(e=>String(e.id)===String(step.equipment_id ?? step.technology_id)));
             if (!parameter?.valid || parameter.kind !== step.uncertainty_parameter || step.execution_mode !== "in_house") {
                 alert(`${step.technology_name}: invalid or unavailable uncertainty range. Update the equipment bounds or deselect this step.`); return;
             }
@@ -695,12 +779,9 @@ async function handleRunSimulation() {
 
     console.log(JSON.stringify(payload, null, 2));
 
-    setSimulationRunning(true);
-    try {
-
         const response = await axios.post(
 
-            `${API}/simulation/run`,
+            `${API}/simulation/${asReference ? "reference" : "run"}`,
 
             payload
 
@@ -710,6 +791,18 @@ async function handleRunSimulation() {
 		console.log(response.data.result);
         console.log(JSON.stringify(response.data.result, null, 2));
         const result = response.data.result;
+        checkScientificResponse(result);
+        if (asReference) {
+            const { id, token } = response.data;
+            if (!id || !token) throw new Error("The backend did not return a Reference Scenario.");
+            setReferenceScenario({ id, token, result, routeKey: referenceRouteKey, payload });
+            setSimulationResults(result);
+            setSimulationCase(null);
+            setKpiRunPending(false);
+            setLastRun({ key: JSON.stringify([referenceRouteKey, undefined, id]), payload: { ...payload, reference_token: token } });
+            return;
+        }
+        if (payload.simulation_case && result?.simulation_case?.name!==payload.simulation_case.name) throw new Error("The simulation did not confirm the selected KPI case.");
         console.log("OVERALL:", JSON.stringify(result.overall, null, 2));
 
         console.log(
@@ -727,7 +820,15 @@ async function handleRunSimulation() {
         );
 
         setSimulationResults(response.data.result);
-        setLastRunKey(runKey);
+        setKpiRunPending(false);
+        setLastRun({ key: runKey, payload });
+        if (result.simulation_case) {
+            try {
+                storage.setItem("latestKpiCase", JSON.stringify({ scenario_name: result.simulation_case.name, result_json: result }));
+            } catch (error) {
+                console.warn("Could not share the parameter case with Analytics:", error);
+            }
+        }
 
         storage.setItem(
              "simulationResults",
@@ -743,7 +844,7 @@ async function handleRunSimulation() {
 
         alert(
 
-            err.response?.data?.detail ||
+            err.response?.data?.detail || err.message ||
 
             "Simulation failed."
 
@@ -1166,6 +1267,7 @@ return (
         <button
             className="reset-route-btn"
             onClick={resetRoute}
+            disabled={simulationRunning || scenarioBusy || scenarioLoading}
         >
             Reset
         </button>
@@ -1173,18 +1275,23 @@ return (
         <button
             className="save-route-btn"
             onClick={saveScenario}
-            disabled={!canSaveScenario || scenarioBusy}
+            disabled={!canSaveScenario || Boolean(nameIssue) || scenarioBusy || scenarioLoading || simulationRunning}
         >
-            💾 Save Scenario
+            💾 Save as New Scenario
         </button>
 
         <button
             className="run-simulation-btn"
-            onClick={handleRunSimulation}
-            disabled={simulationRunning}
+            onClick={() => handleRunSimulation()}
+            disabled={simulationRunning || scenarioBusy || scenarioLoading}
         >
             {simulationRunning ? "Running simulation…" : "▶ Run Simulation"}
         </button>
+
+        <button type="button" disabled={simulationRunning || scenarioBusy || scenarioLoading} onClick={() => handleRunSimulation(true)}>
+            {referenceScenario ? "Run current route as Reference" : "Run as Reference Scenario"}
+        </button>
+        {referenceScenario && <button type="button" disabled={simulationRunning || scenarioBusy || scenarioLoading} onClick={() => setReferenceScenario(null)}>Remove Reference Scenario</button>}
 
     </div>
 
@@ -1200,9 +1307,10 @@ return (
 		</div>
 
 		<div className="scenario-save-controls">
+			{sourceScenarioName && <span>Working from <strong>{sourceScenarioName}</strong></span>}
 			<input
 				aria-label="Scenario name"
-				placeholder="Scenario name"
+				placeholder="New scenario name"
 				maxLength={100}
 				value={scenarioName}
 				onChange={event => setScenarioName(event.target.value)}
@@ -1217,17 +1325,24 @@ return (
 				<option value="Pilot Line">Pilot Line</option>
 			</select>
 
-			{!canSaveScenario && (
-				<span>Run the current route to enable Save Scenario.</span>
-			)}
+			{(!canSaveScenario || nameIssue) && <span>{canSaveScenario ? nameIssue : "Run the current draft before saving it as a new scenario."}</span>}
 		</div>
 	</div>
 
 
-    <RouteUncertainty options={uncertaintyOptions} onOptions={setUncertaintyOptions} running={simulationRunning}
+    <RouteUncertainty options={uncertaintyOptions} onOptions={options=>{setUncertaintyOptions(options);setKpiRunPending(true);setLastRun(null);}} running={simulationRunning} simulationCase={simulationCase}
         routes={{cathode:cathodeSteps,anode:anodeSteps,assembly:assemblySteps}} equipment={equipmentOptions}
-        onSelect={(branch,index,parameter)=>({cathode:setCathodeSteps,anode:setAnodeSteps,assembly:setAssemblySteps}[branch])(
-            previous=>previous.map((step,i)=>i===index?{...step,uncertainty_parameter:parameter}:step))} />
+        onSelect={(branch,index,parameter)=>{setKpiRunPending(true);setLastRun(null);({cathode:setCathodeSteps,anode:setAnodeSteps,assembly:setAssemblySteps}[branch])(
+            previous=>previous.map((step,i)=>i===index?{...step,uncertainty_parameter:parameter}:step));}} />
+    {simulationCase && <p role="status">KPI simulation case: <strong>{simulationCase.name}</strong>{" "}
+        <button type="button" disabled={simulationRunning||scenarioBusy||scenarioLoading} onClick={() => chooseKpiCase(null)}>Use current configurator values</button>
+    </p>}
+    {pendingKpiResult&&<p role="status"><strong>{simulationCase?simulationCase.name:"Current configurator values"}:</strong> selected for the next run. Click Run Simulation to calculate new KPI results.</p>}
+    {capacityCheck&&<p role={capacityCheck.state==="mismatch"||capacityCheck.state==="skipped"||capacityCheck.state==="missing"||capacityCheck.state==="invalid"?"alert":"status"}>
+        Cell capacity requested: <strong>{capacityCheck.expected??"Invalid"} kWh/cell</strong>.{capacityCheck.state!=="pending"&&<> Returned in simulation: <strong>{capacityCheck.actual??"Unavailable"} kWh/cell</strong>.</>}{" "}
+        {({pending:"Waiting for a new run.",matched:"Confirmed: the cost per kWh calculation uses the returned new cell capacity.",skipped:"The backend reported this override as skipped. Check the KPI calculation mapping before relying on this case.",mismatch:"The returned cell capacity differs from the requested value. The KPI table shows the backend result, not the requested override; rerun or correct the backend mapping.",missing:"The simulation result does not contain a valid cell capacity.",invalid:"This case contains an invalid or ambiguous product cell capacity override."})[capacityCheck.state]}
+    </p>}
+    {isSavedScenarioReference(referenceScenario) ? <p role="status">Reference Scenario (R0): <strong>{referenceScenario.name}</strong> · Saved KPI snapshot. Freeze the scientific R0 separately in the scenario comparison below.</p> : referenceScenario && <p role="status">Reference Scenario (R0) · zero parameter variation{referenceScenario.routeKey !== referenceRouteKey && !(usesScientificUncertainty(uncertaintyOptions) && physicalReferenceKey(referenceScenario.routeKey)!==null && physicalReferenceKey(referenceScenario.routeKey)===physicalReferenceKey(referenceRouteKey)) && " · route changed since capture"}</p>}
 
     {/* ==========================================
         MAIN PAGE LAYOUT
@@ -1312,18 +1427,25 @@ return (
     <div className="route-right">
 
         <SimulationResultsPanel
-            simulationResults={simulationResults}
+            simulationResults={visibleSimulationResults}
         />
-        <UncertaintyResults result={simulationResults?.uncertainty} />
+        <ReferenceKpiComparison reference={referenceScenario} result={visibleSimulationResults} pendingCase={pendingKpiResult} />
+        <UncertaintyResults result={visibleSimulationResults?.uncertainty} referenceResult={canCompareReference(referenceScenario,visibleSimulationResults)?referenceScenario.result:null} />
+        {visibleSimulationResults?.simulation_case && <details>
+            <summary>{simulationResults.simulation_case.name} · {simulationResults.simulation_case.applied.length} KPI parameter changes applied</summary>
+            <ul>{simulationResults.simulation_case.applied.map(change => <li key={JSON.stringify(change)}>{change.branch ? `${change.branch} · ` : ""}{change.field} = {change.value}</li>)}</ul>
+            {simulationResults.simulation_case.skipped.length > 0 && <p>Fields without a KPI calculation mapping: {simulationResults.simulation_case.skipped.map(change => change.field).join(", ")}</p>}
+        </details>}
         <section className="chart-card" style={{ marginTop: 16 }}>
-            <h3>Saved Scenarios</h3>
+            <RouteSectionDisclosure title="Saved Scenarios">
             {savedScenarios.length === 0 && <p>No saved scenarios yet.</p>}
             {savedScenarios.map(scenario => (
                 <div key={scenario.scenario_id} style={{ padding: "10px 0", borderBottom: "1px solid #ddd" }}>
                     <strong>{scenario.scenario_name}</strong> · {scenario.line_type}
                     {scenario.is_soa && <strong> · SOTA</strong>}
                     <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 6 }}>
-                        <button type="button" onClick={() => loadScenario(scenario.scenario_id)}>Load</button>
+                        <button type="button" disabled={simulationRunning || scenarioBusy || scenarioLoading} onClick={() => loadScenario(scenario.scenario_id)}>Load</button>
+                        <button type="button" disabled={simulationRunning || scenarioBusy || scenarioLoading || (isSavedScenarioReference(referenceScenario) && referenceScenario.scenarioId === String(scenario.scenario_id) && !!referenceScenario.routeSnapshot)} onClick={() => loadSavedReference(scenario.scenario_id)}>{isSavedScenarioReference(referenceScenario) && referenceScenario.scenarioId === String(scenario.scenario_id) ? (referenceScenario.routeSnapshot ? "Reference (R0) selected" : "Reload Reference (R0)") : "Load as Reference (R0)"}</button>
                         {user.role === 'admin' && <button type="button" onClick={() => toggleSoa(scenario)}>
                             {scenario.is_soa ? "Remove SOTA" : "Publish as SOTA"}
                         </button>}
@@ -1378,13 +1500,37 @@ return (
                     </tbody>
                 </table>
             </div>}
+
+            </RouteSectionDisclosure>
         </section>
 
     </div>
 
 </div>
 
-
+{/* Full-width matrix, below the two-column route layout */}
+<InterdependencyMatrix
+    key={`${activeRouteId}:${matrixRefreshKey}`}
+    steps={interdependencySteps}
+    productionRecord={selectedProductionRecord}
+    productRecord={selectedProductRecord}
+    storage={storage}
+    routeId={activeRouteId}
+    initialRelationships={loadedMatrixSnapshot?.routeId === activeRouteId
+        ? loadedMatrixSnapshot.relationships : undefined}
+    isLoaded
+    onRelationshipsChange={setMatrixRelationships}
+    onUseSimulationCase={chooseKpiCase}
+    referenceId={simulationReference?.id}
+    savedKpiReferenceName={isSavedScenarioReference(referenceScenario) ? referenceScenario.name : null}
+    analysedScenarioName={sourceScenarioName}
+    studySnapshotKey={studySnapshotKey}
+    onScientificSnapshotChange={setScientificSnapshot}
+    onScenarioStudyCapture={scenarioStudy.active ? scenarioStudy.capture : null}
+    jointContextKey={jointContextKey}
+    onLatestJointResult={scenarioStudy.setLatestJointResult}
+/>
+<ScenarioInfluenceStudy controller={scenarioStudy} reference={referenceScenario} />
 
 </div>
 

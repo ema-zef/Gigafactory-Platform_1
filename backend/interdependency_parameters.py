@@ -23,6 +23,13 @@ EXCLUDED_FIELDS = frozenset({
     "plantcode",
     "submitted_by",
     "submitted_on",
+    "created_by",
+    "date_created",
+    "technology_code",
+    "technology_name",
+    "plant_code",
+    "process",
+    "process_category",
 })
 
 

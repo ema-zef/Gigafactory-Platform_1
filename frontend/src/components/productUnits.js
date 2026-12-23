@@ -1,5 +1,12 @@
 // Product Configurator display units only. Do not convert stored values.
 export const productUnits = Object.freeze({
+  particle_size: "nm",
+  slurry_viscosity: "mPa·s",
+  sei_state: "nm",
+  cei_state: "nm",
+  porosity: "%",
+  residual_moisture: "w%",
+  density: "kg·m⁻³",
   cell_specific_capacity_ah: "Ah",
   capacity_of_one_stack_in_cell_mah: "mAh",
   cathode_area_m_2: "m²",

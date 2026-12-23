@@ -1,4 +1,7 @@
+import requests
 from fastapi import APIRouter
+
+from utils import fuseki_test_connection
 
 router = APIRouter()
 

@@ -39,6 +39,8 @@ function DistributionPlot({series,data,unit}) {
 export default function KpiUncertaintyCharts({result}) {
   const [basis,setBasis]=useState("perCell"), [view,setView]=useState("both");
   const cards=KPI_SERIES.map(series=>({series,data:kpiChartData(result,series[basis])})).filter(c=>c.data);
+  const costIntensity=kpiChartData(result,"cost_per_kwh");
+  if(costIntensity)cards.push({series:{label:"Cost per kWh",unit:"€/kWh",color:"#315a9a",fixedUnit:true},data:costIntensity});
   if (!cards.length) return null;
   const suffix=basis==="daily"?"/day":result.production_mode==="cell_equivalent_electrodes"?"/cell-eq":"/cell";
   return <div className="kpi-uncertainty-charts">
@@ -48,7 +50,7 @@ export default function KpiUncertaintyCharts({result}) {
     </div></div>
     <p className="kpi-legend"><span className="kpi-legend-box"/> P25–P75 box · P5–P95 whiskers · dots: observed min/max · <span className="kpi-legend-dash"/> deterministic baseline. Histograms show the actual sample frequency, not an assumed normal distribution.</p>
     <div className="kpi-chart-grid">{cards.map(({series,data})=>{
-      const s=data.summary, unit=series.unit+suffix;
+      const s=data.summary, unit=series.fixedUnit?series.unit:series.unit+suffix;
       return <article className="kpi-chart-card" key={series.label} style={{"--kpi-color":series.color}}>
         <header><h5>{series.label} <span>({unit})</span></h5><div className="kpi-range"><strong>{fmt(s.p50)}</strong><span>Median · P5–P95: {fmt(s.p5)}–{fmt(s.p95)}</span></div></header>
         {(view==="both"||view==="box") && (data.boxAvailable?<><div className="kpi-chart-caption">Box plot · {unit}</div><BoxPlot series={series} data={data} unit={unit}/></>:<p className="kpi-missing">Rerun the uncertainty simulation to calculate quartiles.</p>)}

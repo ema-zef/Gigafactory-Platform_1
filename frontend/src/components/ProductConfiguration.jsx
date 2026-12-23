@@ -1,24 +1,60 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import axios from "axios";
 import { useNavigate } from "react-router-dom";
-import { productUnits } from "./productUnits";
 import "./ProductConfigurator.css";
+import { MATRIX_EXCLUDED_FIELDS } from "./interdependencyMatrix.js";
+import { productUnits } from "./productUnits";
 
 const API = import.meta.env.VITE_API_URL || "http://localhost:8000";
 const HIDDEN = new Set(["id", "row_id", "seq", "owner_id", "is_sota", "read_only", "sota_line_type"]);
 const NO_SEND = new Set(["id", "row_id", "seq", "owner_id", "is_sota", "read_only", "sota_line_type"]);
+
+
+const INTERDEPENDENCY_FIELD = "interdependency_parameters";
+
+const INTERDEPENDENCY_EXCLUDED = MATRIX_EXCLUDED_FIELDS;
+
+const eligibleColumns = columns =>
+  columns.filter(
+    column => !INTERDEPENDENCY_EXCLUDED.has(column.column_name)
+  );
+
+const effectiveEligibility = (columns, stored) => {
+  const flags =
+    stored && typeof stored === "object" && !Array.isArray(stored)
+      ? stored
+      : {};
+
+  return Object.fromEntries(
+    eligibleColumns(columns).map(column => {
+      const key = column.column_name;
+      return [key, flags[key] === true];
+    })
+  );
+};
+
 const GROUPS = [
   { id: "general", name: "General & Cell", description: "Product identity, cell capacity and shared geometry" },
+  { id: "properties", name: "Material Properties", description: "Particle, slurry, mechanical and interface properties" },
   { id: "cathode", name: "Cathode", description: "Cathode geometry, formulation and current collector" },
   { id: "anode", name: "Anode", description: "Anode geometry, formulation and current collector" },
   { id: "assembly", name: "Cell Assembly", description: "Separator, electrolyte, housing and sealing" },
   { id: "other", name: "Other Parameters", description: "Additional fields from your database" },
+
+{
+  id: "interdependency",
+  name: "Interdependency Parameters",
+  description: "Choose which product parameters can participate in the interdependency matrix.",
+},
+
   { id: "review", name: "Review", description: "Inspect the complete product before saving" },
 ];
-const prettify = (name) => name.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase())
+const defaultPrettify = (name) => name.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase())
   .replace(/\bAm\b/g, "Active material").replace(/\bColl\b/g, "Collector")
   .replace(/\bElectrolite\b/g, "Electrolyte").replace(/\bMin\b/g, "Minimum");
+const productProperties = new Set(["particle_size", "density", "slurry_viscosity", "residual_moisture", "friction_coefficient", "poissons_ratio", "sei_state", "cei_state", "porosity"]);
 function sectionFor(name) {
+  if (productProperties.has(name)) return "properties";
   const n = name.toLowerCase();
   if (n.startsWith("cathode_") || n.startsWith("cath_") || n.includes("cathode")) return "cathode";
   if (n.startsWith("anode_") || n.includes("anode")) return "anode";
@@ -26,8 +62,7 @@ function sectionFor(name) {
   if (/product|cell_|number_of_electrodes|effective_parent_web|chemistry|form_factor/.test(n)) return "general";
   return "other";
 }
-function unitFor(name) {
-  if (Object.hasOwn(productUnits, name)) return productUnits[name];
+function defaultUnitFor(name) {
   const n = name.toLowerCase();
   if (n.includes("w%") || n.endsWith("_percent") || n.endsWith("_percentage")) return "%";
   if (n.includes("kg_m2")) return "kg/m²";
@@ -51,6 +86,8 @@ export default function ProductConfigurationManager() {
   const navigate = useNavigate();
   const [records, setRecords] = useState([]);
   const [columns, setColumns] = useState([]);
+  const prettify = name => columns.find(c => c.column_name === name)?.label ?? defaultPrettify(name);
+  const unitFor = name => Object.hasOwn(productUnits, name) ? productUnits[name] : columns.find(c => c.column_name === name)?.unit ?? defaultUnitFor(name);
   const [selectedId, setSelectedId] = useState("");
   const [creating, setCreating] = useState(false);
   const [section, setSection] = useState("general");
@@ -90,13 +127,17 @@ export default function ProductConfigurationManager() {
     })();
     return () => { active = false; };
   }, [loadData]);
-
   const selected = records.find(r => String(r.row_id) === selectedId);
-  const readOnly = !creating && !!selected?.read_only;
+  const readOnly = !creating && !!(selected?.read_only || selected?.is_sota);
+
   const dirty = JSON.stringify(draft) !== JSON.stringify(baseline);
   const grouped = useMemo(() => {
     const groups = Object.fromEntries(GROUPS.map(g => [g.id, []]));
-    for (const column of columns) groups[sectionFor(column.column_name)].push(column);
+
+for (const column of columns) {
+  if (column.column_name === INTERDEPENDENCY_FIELD) continue;
+  groups[sectionFor(column.column_name)].push(column);
+}
     return groups;
   }, [columns]);
   const changeSelection = (nextId) => {
@@ -114,7 +155,17 @@ export default function ProductConfigurationManager() {
     if (dirty && !window.confirm("Discard unsaved changes and create a new product?")) return;
     // Match the previous add form: row_id 1 is the optional editable template.
     const template = records.find(r => Number(r.row_id) === 1 && !r.read_only);
-    const values = { ...normalize(template), productcode: "" };
+
+const values = {
+  ...normalize(template),
+  productcode: "",
+  ...(columns.some(c => c.column_name === INTERDEPENDENCY_FIELD)
+    ? {
+        [INTERDEPENDENCY_FIELD]: effectiveEligibility(columns, {}),
+      }
+    : {}),
+};
+
     setCreating(true); setSelectedId(""); setDraft(values); setBaseline(values);
     setSection("general"); setError(""); setNotice("");
   };
@@ -149,9 +200,24 @@ export default function ProductConfigurationManager() {
     if (issue) { setError(issue); setSection("review"); return; }
     setSaving(true); setError(""); setNotice("");
     try {
-      const allowed = new Set(columns.map(c => c.column_name));
-      const payload = Object.fromEntries(Object.entries(draft).filter(([key]) => allowed.has(key) && !NO_SEND.has(key)));
-      payload.productcode = String(payload.productcode).trim();
+
+const allowed = new Set(columns.map(c => c.column_name));
+
+const payload = Object.fromEntries(
+  Object.entries(draft).filter(
+    ([key]) => allowed.has(key) && !NO_SEND.has(key)
+  )
+);
+
+if (allowed.has(INTERDEPENDENCY_FIELD)) {
+  payload[INTERDEPENDENCY_FIELD] = effectiveEligibility(
+    columns,
+    draft[INTERDEPENDENCY_FIELD]
+  );
+}
+
+payload.productcode = String(payload.productcode).trim();
+
       if (creating) {
         const { data } = await axios.post(`${API}/product_configuration`, payload);
         const code = String(data?.productcode ?? payload.productcode).trim();
@@ -201,6 +267,65 @@ export default function ProductConfigurationManager() {
       <span className="pc-field-key">{key}</span>
     </label>;
   };
+
+const renderInterdependency = () => {
+  const parameters = eligibleColumns(columns);
+  const flags = effectiveEligibility(
+    columns,
+    draft[INTERDEPENDENCY_FIELD]
+  );
+
+  if (!parameters.length) {
+    return <p className="pc-empty">No eligible parameters found.</p>;
+  }
+
+  return (
+    <div className="pc-fields">
+      <p>
+        Select which product parameters may participate in the
+        interdependency matrix. Unchecked parameters are excluded.
+      </p>
+
+      {parameters.map(column => {
+        const key = column.column_name;
+
+        return (
+          <label className="pc-field" key={key}>
+            <span className="pc-field-label">
+              {prettify(key)}
+            </span>
+
+            <span className="pc-input-wrap">
+              <input
+                type="checkbox"
+                checked={flags[key]}
+                disabled={readOnly || saving}
+                onChange={event => {
+                  const checked = event.target.checked;
+
+                  setDraft(previous => ({
+                    ...previous,
+                    [INTERDEPENDENCY_FIELD]: {
+                      ...effectiveEligibility(
+                        columns,
+                        previous[INTERDEPENDENCY_FIELD]
+                      ),
+                      [key]: checked,
+                    },
+                  }));
+                }}
+              />
+              <span>Include in interdependency matrix</span>
+            </span>
+
+            <span className="pc-field-key">{key}</span>
+          </label>
+        );
+      })}
+    </div>
+  );
+};
+
   const currentGroup = GROUPS.find(g => g.id === section);
 
   return <div className="pc-page">
@@ -219,15 +344,35 @@ export default function ProductConfigurationManager() {
     {notice && <div className="pc-notice" role="status">{notice}</div>}
     {loading ? <p>Loading product configuration…</p> : !creating && !selected ? <div className="pc-empty">No product selected. Choose “New product” to create one.</div> : <>
       <div className="pc-workspace"><nav className="pc-nav" aria-label="Product configuration sections">
-        {GROUPS.filter(g => g.id === "review" || g.id !== "other" || grouped.other.length > 0).map(g =>
+        {
+GROUPS.filter(g =>
+  g.id === "review" ||
+  (g.id === "interdependency"
+    ? columns.some(c => c.column_name === INTERDEPENDENCY_FIELD)
+    : g.id !== "other" || grouped.other.length > 0)
+).map(g =>
           <button type="button" key={g.id} className={section === g.id ? "pc-nav-active" : ""} onClick={() => setSection(g.id)}>
-            <span>{g.name}</span>{g.id !== "review" && <small>{grouped[g.id].length}</small>}
+            <span>{g.name}</span>
+{g.id !== "review" && (
+  <small>
+    {g.id === "interdependency"
+      ? eligibleColumns(columns).length
+      : grouped[g.id]?.length ?? 0}
+  </small>
+)}
+
           </button>)}
       </nav><main className="pc-panel"><div className="pc-panel-head"><h3>{currentGroup.name}</h3><p>{currentGroup.description}</p></div>
         {section === "review" ? <div className="pc-review">{GROUPS.filter(g => g.id !== "review" && grouped[g.id].length).map(g => <section key={g.id}>
           <h4>{g.name}</h4><dl>{grouped[g.id].map(c => <div key={c.column_name}><dt>{prettify(c.column_name)}</dt><dd>{String(draft[c.column_name] ?? "—")} {unitFor(c.column_name)}</dd></div>)}</dl>
-        </section>)}</div> : grouped[section].length ? <div className="pc-fields">{grouped[section].map(renderField)}</div>
-          : <p className="pc-empty">No fields in this section.</p>}
+
+</section>)}</div>
+  : section === "interdependency"
+    ? renderInterdependency()
+    : grouped[section]?.length
+      ? <div className="pc-fields">{grouped[section].map(renderField)}</div>
+      : <p className="pc-empty">No fields in this section.</p>}
+
       </main></div>
       <div className="pc-actions"><div>{readOnly ? "This SOTA product cannot be modified." : dirty ? "You have changes that are not saved." : "All changes saved or unchanged."}</div>
         <div className="pc-action-buttons">{!creating && !readOnly && <button type="button" className="pc-danger" onClick={remove} disabled={saving}>Delete product</button>}

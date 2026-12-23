@@ -23,9 +23,14 @@ test("production unit mappings are retained alongside staging-specific metadata"
   assert.equal(Object.keys(equipmentUnits).length,23); // 21 units + N/A + legacy processing-time alias
   assert.equal(equipmentUnits.no_of_operators_min,"");
   assert.equal(equipmentUnits.speed_m_min,"m/min");
-  assert.equal(Object.keys(productUnits).length,63);
+  assert.equal(Object.keys(productUnits).length,70);
   assert.equal(productUnits["cathode_am_w%"],"W%");
   assert.equal(Object.keys(productionUnits).length,11);
   assert.equal(productionUnits.operator_rate,"€/h");
   assert.equal(productionUnits.floor_space,"m²");
+});
+
+test("Product Configurator displays the requested material property units", () => {
+  const expected = { particle_size: "nm", slurry_viscosity: "mPa·s", sei_state: "nm", cei_state: "nm", porosity: "%", residual_moisture: "w%", density: "kg·m⁻³" };
+  for (const [field, unit] of Object.entries(expected)) assert.equal(productUnits[field], unit, field);
 });
