@@ -58,6 +58,9 @@ def _reverse_route(steps, finished_output, unit, branch):
         })
         if _step_value(step, "uncertainty_parameter") is not None:
             results[-1]["uncertainty_step_id"] = _step_value(step, "id")
+        occurrence_id = _step_value(step, "matrix_occurrence_id") or _step_value(step, "id")
+        if occurrence_id is not None:
+            results[-1]["_matrix_occurrence_id"] = occurrence_id
         required_output = required_input
     results.reverse()
     return results, required_output
@@ -138,6 +141,23 @@ def _electrode_geometry(product, side):
         "collector_area_per_cell_m2": collector_area_per_cell_m2,
         "dry_coating_kg_per_cell": coated_area_per_cell_m2 * loading_kg_m2,
         "loading_kg_m2": loading_kg_m2,
+    }
+
+
+def _slurry_demand(product, side, geometry, foil_length):
+    coated_area = foil_length * geometry["coating_fraction_of_web_length"] * geometry["coated_width_m"]
+    loading = geometry["loading_kg_m2"]
+    solids_key = f"{side}_solid_content_min_w%"
+    solids = _number(product, solids_key, positive=True) / 100
+    if not 0 < solids <= 1:
+        raise ValueError(f"Invalid {solids_key}: {solids * 100}%")
+    dry_mass = coated_area * loading
+    return {
+        "coated_area_m2_day": coated_area,
+        "mass_loading_kg_m2": loading,
+        "solids_content_w_pct": solids * 100,
+        "dry_coating_kg_day": dry_mass,
+        "wet_slurry_required_kg_day": dry_mass / solids,
     }
 
 
@@ -248,12 +268,7 @@ def _calculate_legacy_material_flow(
 
         # The machine processes the full web pitch, but slurry is deposited
         # only on the coated fraction; gaps and tabs receive no coating.
-        dry_coating_kg = (
-            collector_length
-            * geometry["coating_fraction_of_web_length"]
-            * geometry["coated_width_m"]
-            * geometry["loading_kg_m2"]
-        )
+        demand = _slurry_demand(product, side, geometry, collector_length)
         rectangular_foil_area_m2 = collector_length * geometry["collector_width_m"]
         collector_area_m2 = gross_collector_area_m2
         coated_area_m2 = (
@@ -298,16 +313,12 @@ def _calculate_legacy_material_flow(
             "gross_purchased_collector_area_m2_day": gross_collector_area_m2,
             "gross_purchased_collector_kg_day": gross_collector_area_m2 * foil_kg_m2,
             "uncoated_trim_kg_day": trim_area_m2 * foil_kg_m2,
-            "dry_coating_kg_day": dry_coating_kg,
+            "dry_coating_kg_day": demand["dry_coating_kg_day"],
         }
-        solids_key = f"{side}_solid_content_min_w%"
-        solids = _number(product, solids_key, positive=True) / 100
-        if not 0 < solids <= 1:
-            raise ValueError(f"Invalid {solids_key}: {solids * 100}%")
-        slurry_for_coating_kg = dry_coating_kg / solids
         mass_results, wet_slurry_input = _reverse_route(
-            mass_steps, slurry_for_coating_kg, "kg/day", side
+            mass_steps, demand["wet_slurry_required_kg_day"], "kg/day", side
         )
+        geometry_results[side]["slurry_demand"] = {**demand, "upstream_slurry_input_kg_day": wet_slurry_input}
         _electrode_materials(
             product, side, wet_slurry_input, collector_area_m2, materials
         )
@@ -509,16 +520,12 @@ def calculate_required_material_flow(route=None, product=None, required_good_cel
                 parent_web_length_m_day=parent_length,
                 coating_input_foil_length_m_day=collector_length,
                 gross_purchased_collector_area_m2_day=collector_area)
-            dry_kg = collector_length * geom["coating_fraction_of_web_length"] * geom["coated_width_m"] * geom["loading_kg_m2"]
-        else:
-            dry_kg = target_m * geom["coating_fraction_of_web_length"] * geom["coated_width_m"] * geom["loading_kg_m2"]
         if mass:
             if roll and not coating_steps:
                 raise ValueError(f"{side}: MASS-to-ROLL transition requires a coating step")
-            solids = _number(product, f"{side}_solid_content_min_w%", positive=True) / 100
-            if not 0 < solids <= 1:
-                raise ValueError(f"{side}: invalid solids content")
-            mass_upstream, mass_results = process_branch(side, mass, dry_kg / solids, "kg/day")
+            demand = _slurry_demand(product, side, geom, collector_length if coating_steps else target_m)
+            mass_upstream, mass_results = process_branch(side, mass, demand["wet_slurry_required_kg_day"], "kg/day")
+            geometry_results[side]["slurry_demand"] = {**demand, "upstream_slurry_input_kg_day": mass_upstream}
             technologies.extend(mass_results)
             if not any(mode(s) == "purchased_intermediate" for s in mass):
                 # Toll processing retains ownership of raw materials.

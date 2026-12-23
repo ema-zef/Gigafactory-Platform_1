@@ -1,4 +1,6 @@
 import "./SimulationResultsPanel.css";
+import SlurryDemandTable from "./SlurryDemandTable.jsx";
+import ElectrodeMaterialCarbon from "./ElectrodeMaterialCarbon.jsx";
 
 import {
     ResponsiveContainer,
@@ -222,6 +224,9 @@ export default function SimulationResultsPanel({ simulationResults }) {
                 </div>
 
             </div>
+
+            <SlurryDemandTable geometry={simulationResults?.geometry} />
+            <ElectrodeMaterialCarbon carbon={simulationResults?.overall?.carbon} />
 
         </div>
 

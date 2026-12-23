@@ -3,6 +3,7 @@ import { useMemo, useState } from "react";
 import { buildMatrixMetrics, IMPACT_COLUMNS, IMPACT_ROWS } from "./matrixMetrics.js";
 import FullscreenPanel from "./FullscreenPanel.jsx";
 import { createMatrixWorkbook, createMatrixSvg, downloadMatrixFile } from "./matrixExport.js";
+import { currentMatrixParameters } from "./interdependencyMatrix.js";
 import { starRating, weightUnits } from "./matrixWeights.js";
 
 export default function ParameterDependencyGrid({
@@ -13,6 +14,7 @@ export default function ParameterDependencyGrid({
   const [rowsPerPage, setRowsPerPage] = useState(10);
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState("");
+  const exportCount = currentMatrixParameters(parameters).length;
   async function exportExcel() {
     setExporting(true); setExportError("");
     try {
@@ -66,16 +68,16 @@ const visibleColumns = parameters.slice(
   return (
     <FullscreenPanel title="Directional Interdependency Matrix">{expanded => <div>
       <div className="matrix-export-actions">
-        <button type="button" disabled={!parameters.length || exporting} onClick={exportExcel}>
+        <button type="button" disabled={!exportCount || exporting} onClick={exportExcel}>
           {exporting ? "Preparing Excel…" : "Download Excel"}
         </button>
-        <button type="button" disabled={!parameters.length} onClick={() => {
+        <button type="button" disabled={!exportCount} onClick={() => {
           downloadMatrixFile(new Blob([createMatrixSvg(parameters, relationships)], { type: "image/svg+xml;charset=utf-8" }), "interdependency-matrix.svg");
         }}>Download full matrix image (SVG)</button>
         <label>Rows and columns per page{" "}<select value={rowsPerPage} onChange={event => {
           setRowsPerPage(Number(event.target.value)); setPage(0); setColumnPage(0);
         }}>{[10, 25, 50, 100].map(size => <option key={size} value={size}>{size}</option>)}</select></label>
-        <span>Downloads include all {parameters.length} parameters.</span>
+        <span>Downloads include {exportCount} current {exportCount === 1 ? "parameter" : "parameters"}.</span>
       </div>
       {exportError && <p role="alert">{exportError}</p>}
 

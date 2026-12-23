@@ -49,6 +49,7 @@ class ScenarioStore:
             scenario_id = len(self.scenarios) + 1
             self.scenarios[scenario_id] = {
                 "scenario_id": scenario_id,
+                "scenario_name": params["name"],
                 "owner_id": params["owner"],
                 "is_soa": False,
                 "route_json": json.loads(params["route"]),
@@ -60,6 +61,7 @@ class ScenarioStore:
             return None
         if sql.startswith("INSERT INTO public.scenario_result("):
             self.test.assertIn(params["id"], self.scenarios)
+            self.scenarios[params["id"]]["result_json"] = json.loads(params["result"])
             return None
         if sql.startswith("SELECT s.scenario_id,"):
             self.test.assertIn("s.interdependency_relationships", sql)
@@ -74,6 +76,28 @@ class ScenarioStore:
 
 
 class ScenarioInterdependencyTests(unittest.TestCase):
+    def test_saving_an_edited_route_creates_a_separate_snapshot(self):
+        user = scenario_routes.User(id="owner", username="offline", role="user")
+        store = ScenarioStore(self)
+        new_result = {**SIMULATION_RESULT, "capacity": {"required_good_cells_day": 8}}
+        with (
+            patch.object(scenario_routes, "engine", store),
+            patch.object(scenario_routes, "run", side_effect=[SIMULATION_RESULT, new_result]) as run,
+        ):
+            original = self.payload()
+            original_id = scenario_routes.save_scenario(original, user)["scenario_id"]
+            edited = original.configuration.model_copy(update={"plant_code": "Updated plant"})
+            fork = original.model_copy(update={"scenario_name": "Updated route", "configuration": edited})
+            new_id = scenario_routes.save_scenario(fork, user)["scenario_id"]
+            self.assertNotEqual(original_id, new_id)
+            self.assertEqual(run.call_args.args[0].plant_code, "Updated plant")
+            original_snapshot = scenario_routes.get_scenario(original_id, user)
+            edited_snapshot = scenario_routes.get_scenario(new_id, user)
+            self.assertEqual(original_snapshot["route_json"]["plant_code"], "P")
+            self.assertEqual(original_snapshot["result_json"], SIMULATION_RESULT)
+            self.assertEqual(edited_snapshot["scenario_name"], "Updated route")
+            self.assertEqual(edited_snapshot["result_json"], new_result)
+
     def payload(self, **fields):
         return scenario_routes.SaveScenario(
             scenario_name="Offline scenario",
@@ -130,9 +154,9 @@ class ScenarioInterdependencyTests(unittest.TestCase):
         target1 = '["equipment_occurrence","cathode","step-a","Mixing_Speed"]'
         target2 = '["equipment_occurrence","cathode","step-b","Mixing_Speed"]'
         weighted = [
-            {"source": "A", "target": target1, "direction": "increase", "weight": .8},
+            {"source": "A", "target": target1, "direction": "increase", "weight": .8, "weight_uncertainty": 20, "sensitivity_category": "weak"},
             {"source": "B", "target": target1, "direction": "decrease", "weight": .2},
-            {"source": "A", "target": target2, "direction": "decrease", "weight": .3},
+            {"source": "A", "target": target2, "direction": "decrease", "weight": .3, "sensitivity_category": "strong"},
             {"source": "B", "target": target2, "direction": "increase", "weight": .7},
         ]
         payload = scenario_routes.SaveScenario(
@@ -147,6 +171,25 @@ class ScenarioInterdependencyTests(unittest.TestCase):
         self.assertEqual(loaded["interdependency_relationships"], weighted)
         self.assertEqual(loaded["route_json"]["cathode_route"][0]["matrix_occurrence_id"], "step-a")
         self.assertTrue(scenario_routes.scenario_capabilities(user)["occurrence_contribution_weights"])
+        self.assertTrue(scenario_routes.scenario_capabilities(user)["contribution_weight_uncertainty"])
+        self.assertTrue(scenario_routes.scenario_capabilities(user)["relationship_sensitivity_categories"])
+
+    def test_sensitivity_category_validation(self):
+        for value in ["weak", "moderate", "strong"]:
+            payload = self.payload(interdependency_relationships=[{"source": "A", "target": "B", "direction": "increase", "weight": 1, "sensitivity_category": value}])
+            self.assertEqual(payload.interdependency_relationships[0].sensitivity_category, value)
+        for value in ["unknown", "Weak", 0.5, True]:
+            with self.subTest(value=value), self.assertRaises(ValidationError):
+                self.payload(interdependency_relationships=[{"source": "A", "target": "B", "direction": "increase", "weight": 1, "sensitivity_category": value}])
+        with self.assertRaisesRegex(ValidationError, "requires a nominal"):
+            self.payload(interdependency_relationships=[{"source": "A", "target": "B", "direction": "increase", "sensitivity_category": "strong"}])
+
+    def test_invalid_weight_uncertainty(self):
+        for value in [-1, 100, 1.5, True]:
+            with self.subTest(value=value), self.assertRaises(ValidationError):
+                self.payload(interdependency_relationships=[{"source": "A", "target": "B", "direction": "increase", "weight": 1, "weight_uncertainty": value}])
+        with self.assertRaisesRegex(ValidationError, "requires a nominal"):
+            self.payload(interdependency_relationships=[{"source": "A", "target": "B", "direction": "increase", "weight_uncertainty": 10}])
 
     def test_rejects_incomplete_or_invalid_weight_groups(self):
         def edge(source, weight=None):
@@ -159,6 +202,16 @@ class ScenarioInterdependencyTests(unittest.TestCase):
         for relationships, message in cases:
             with self.subTest(relationships=relationships), self.assertRaisesRegex(ValidationError, message):
                 self.payload(interdependency_relationships=relationships)
+
+    def test_unweighted_legacy_groups_coexist_with_current_weighted_occurrences(self):
+        legacy_target = '["equipment","Coating_Drying_Deposition_Rate"]'
+        modern_target = '["equipment_occurrence","cathode","step-a","Coating_Drying_Deposition_Rate"]'
+        old = [{"source": f"old-{i}", "target": legacy_target, "direction": "increase"} for i in range(8)]
+        modern = {"source": "current", "target": modern_target, "direction": "increase", "weight": 1, "sensitivity_category": "strong"}
+        payload = self.payload(interdependency_relationships=[*old, modern])
+        self.assertEqual(len(payload.interdependency_relationships), 9)
+        self.assertTrue(all(edge.weight is None for edge in payload.interdependency_relationships[:8]))
+        self.assertEqual(payload.interdependency_relationships[-1].weight, 1)
 
     def test_weight_groups_use_canonical_tuple_identity(self):
         first = {"source": "A", "target": '["equipment_occurrence", "cathode", "step-a", "Mixing_Speed"]', "direction": "increase", "weight": .8}

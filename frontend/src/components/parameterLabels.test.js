@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parameterLabelIdentity, parameterDisplayCode, withParameterLabels } from './parameterLabels.js';
+import { directionalParameterName, parameterLabelIdentity, parameterDisplayCode, withParameterLabels } from './parameterLabels.js';
+
+test('directional selector displays only the parameter name without changing its occurrence identity', () => {
+  assert.equal(directionalParameterName({ label: 'Cathode 1 / Mixing_Container_Volume', code: 'P12 (Cathode 1)' }), 'Mixing_Container_Volume');
+  assert.equal(directionalParameterName({ label: 'Assembly 2 / Mixing_Container_Volume' }), 'Mixing_Container_Volume');
+  assert.equal(directionalParameterName({ label: 'Product / particle_size' }), 'particle_size');
+  assert.equal(directionalParameterName({ label: 'Product / cathode_thickness_mm', code: 'IP03' }), 'cathode_thickness_mm');
+  assert.equal(directionalParameterName({ label: 'Unprefixed' }), 'Unprefixed');
+  assert.equal(directionalParameterName({ label: 'Unavailable parameter / legacy-id', legacy: true }), 'Unavailable parameter / legacy-id');
+});
 import { buildParameterInfluence } from './parameterInfluence.js';
 import { createInfluenceCallouts } from './parameterInfluenceLabels.js';
 import { createMatrixWorkbook, createMatrixSvg } from './matrixExport.js';

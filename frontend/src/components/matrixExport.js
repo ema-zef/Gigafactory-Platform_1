@@ -1,8 +1,12 @@
 import { parameterExportLabel } from "./parameterLabels.js";
+import { currentMatrixParameters } from "./interdependencyMatrix.js";
 import { buildMatrixMetrics, IMPACT_COLUMNS, IMPACT_ROWS } from "./matrixMetrics.js";
-import { starRating, weightUnits } from "./matrixWeights.js";
+import { incomingGroups, starRating, weightUnits } from "./matrixWeights.js";
+import { weightBounds } from "./scientificWeights.js";
+import { sensitivityCategories, sensitivityLabel } from "./relationshipSensitivity.js";
 
-export function matrixExportData(parameters, relationships) {
+export function matrixExportData(allParameters, relationships) {
+  const parameters = currentMatrixParameters(allParameters);
   const { edges, metrics } = buildMatrixMetrics(parameters, relationships);
   const lookup = new Map(edges.map(edge => [JSON.stringify([edge.source, edge.target]), edge]));
   const symbol = (source, target) => {
@@ -12,14 +16,14 @@ export function matrixExportData(parameters, relationships) {
     const arrow = edge.direction === "increase" ? "↑" : "↓";
     return edge.weight ? `${arrow} ${starRating(weightUnits(edge.weight))}` : arrow;
   };
-  return { edges, symbol, metrics };
+  return { parameters, edges, symbol, metrics };
 }
 
-export async function createMatrixWorkbook(parameters, relationships) {
+export async function createMatrixWorkbook(allParameters, relationships) {
   const { default: ExcelJS } = await import("exceljs");
   const workbook = new ExcelJS.Workbook();
   const sheet = workbook.addWorksheet("Matrix", { views: [{ state: "frozen", xSplit: 1, ySplit: 3 }] });
-  const { edges, symbol, metrics } = matrixExportData(parameters, relationships);
+  const { parameters, edges, symbol, metrics } = matrixExportData(allParameters, relationships);
   sheet.addRow(["Directional Interdependency Matrix"]);
   sheet.addRow(["Rows = source; columns = target. ↑ Increase · ↓ Decrease · – Undefined · — Same parameter · ½★ = 10% contribution"]);
   sheet.addRow(["Source ↓ / Target →", ...parameters.map(parameter => parameterExportLabel(parameter)), ...IMPACT_COLUMNS.map(column => column.label)]);
@@ -53,12 +57,20 @@ export async function createMatrixWorkbook(parameters, relationships) {
     });
   }
   const list = workbook.addWorksheet("Relationships");
-  list.addRow(["Source", "Target", "Direction", "Source ID", "Target ID", "Star rating", "Contribution"]);
+  list.addRow(["Source", "Target", "Direction", "Source ID", "Target ID", "Star rating", "Contribution", "Relative uncertainty", "Feasible minimum", "Feasible maximum", "Sensitivity category", "Dimensionless sensitivity coefficient"]);
   const names = new Map(parameters.map(parameter => [parameter.value, parameterExportLabel(parameter)]));
+  const feasible = new Map();
+  // Use the entire stored incoming group, not just visible/exported edges.
+  for (const group of incomingGroups(relationships).values()) {
+    try { weightBounds(group).forEach((bound, i) => feasible.set(JSON.stringify([group[i].source, group[i].target]), bound)); } catch { /* Legacy/incomplete group. */ }
+  }
   for (const edge of edges) {
+    const bound = feasible.get(JSON.stringify([edge.source, edge.target]));
     const row = list.addRow([names.get(edge.source), names.get(edge.target), edge.direction, edge.source, edge.target,
-      edge.weight ? starRating(weightUnits(edge.weight)) : null, edge.weight ?? null]);
+      edge.weight ? starRating(weightUnits(edge.weight)) : null, edge.weight ?? null, edge.weight ? (edge.weight_uncertainty ?? 0) / 100 : null, bound?.lower ?? null, bound?.upper ?? null, sensitivityLabel(edge.sensitivity_category), sensitivityCategories[edge.sensitivity_category] ?? null]);
     row.getCell(7).numFmt = "0%";
+    row.getCell(8).numFmt = "0%";
+    for (const column of [9, 10]) row.getCell(column).numFmt = "0.00%";
   }
   list.columns.forEach(column => { column.width = 45; });
   list.getRow(1).font = { bold: true };
@@ -66,8 +78,8 @@ export async function createMatrixWorkbook(parameters, relationships) {
 }
 
 const escapeXml = value => String(value).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&apos;");
-export function createMatrixSvg(parameters, relationships) {
-  const { symbol, metrics, edges } = matrixExportData(parameters, relationships);
+export function createMatrixSvg(allParameters, relationships) {
+  const { parameters, symbol, metrics, edges } = matrixExportData(allParameters, relationships);
   const cell = 28;
   const cellWidth = edges.some(edge => edge.weight) ? 96 : cell;
   const labelSpace = Math.max(220, ...parameters.map(parameter => parameterExportLabel(parameter).length * 7 + 24));

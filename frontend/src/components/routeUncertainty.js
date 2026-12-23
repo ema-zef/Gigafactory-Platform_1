@@ -1,4 +1,4 @@
-export const DEFAULT_UNCERTAINTY = {enabled: false, iterations: 1000, seed: 42};
+export const DEFAULT_UNCERTAINTY = {enabled: false, mode: "equipment", iterations: 1000, seed: 42};
 
 export function eligibleParameter(equipment) {
     if (!equipment) return null;

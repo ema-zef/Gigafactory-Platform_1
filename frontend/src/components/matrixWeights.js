@@ -115,6 +115,40 @@ export function setMatrixWeight(edges, source, target, units) {
   return replaceGroup(edges, target, [{ ...selected, weight: units / WEIGHT_UNITS }, ...distribute(others, WEIGHT_UNITS - units)]);
 }
 
+// Relative uncertainty is a percentage of the nominal weight, not percentage points.
+// Zero/absent preserves legacy deterministic behavior. The scientific simplex
+// calculation applies the joint sum-to-one constraint to all admissible weights.
+export function setMatrixWeightUncertainty(edges, source, target, percent) {
+  if (!Number.isInteger(percent) || percent < 0 || percent > 99) return edges;
+  return edges.map(edge => {
+    if (edge.source !== source || edge.target !== target || !edge.weight) return edge;
+    const { weight_uncertainty: previous, ...rest } = edge;
+    return percent ? { ...rest, weight_uncertainty: percent } : rest;
+  });
+}
+
+export function setMatrixSensitivity(edges, source, target, category) {
+  if (!["", "weak", "moderate", "strong"].includes(category)) return edges;
+  return edges.map(edge => {
+    if (edge.source !== source || edge.target !== target || !edge.weight) return edge;
+    const { sensitivity_category: previous, ...rest } = edge;
+    return category ? { ...rest, sensitivity_category: category } : rest;
+  });
+}
+
+// Older server snapshots cannot store sensitivity categories. Recover only
+// missing categories for unchanged source/target/direction/weight tuples from
+// the same scenario's browser draft; never restore deleted or altered edges.
+export function restoreMissingSensitivityCategories(snapshot, cachedDraft) {
+  const cached = new Map(normalizeMatrixRelationships(cachedDraft).map(edge => [JSON.stringify([edge.source, edge.target]), edge]));
+  return initializeMatrixWeights(snapshot).map(edge => {
+    if (edge.sensitivity_category) return edge;
+    const previous = cached.get(JSON.stringify([edge.source, edge.target]));
+    return previous?.sensitivity_category && previous.weight === edge.weight && previous.direction === edge.direction
+      ? { ...edge, sensitivity_category: previous.sensitivity_category } : edge;
+  });
+}
+
 export function updateMatrixDependency(edges, source, target, direction) {
   if (!source || !target || source === target || ![null, "increase", "decrease"].includes(direction)) return edges;
   const group = edges.filter(edge => edge.target === target);

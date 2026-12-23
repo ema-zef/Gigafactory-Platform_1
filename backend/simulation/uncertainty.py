@@ -1,4 +1,4 @@
-"""Independent, per-route-step uniform uncertainty over equipment sizing inputs."""
+"""Equipment and captured scientific-weight Monte Carlo through the KPI engine."""
 import math
 import random
 from statistics import mean
@@ -64,16 +64,28 @@ def correlation(xs, ys):
 def metrics(result):
     overall = result["overall"]
     cells = result["capacity"]["required_good_cells_day"]
-    return {"machines": overall["machines"], "operators": overall["operators"],
+    result_metrics = {"machines": overall["machines"], "operators": overall["operators"],
             "cost_per_cell": overall["costs"]["total"] / cells,
             "energy_per_cell": overall["energy"]["total"] / cells,
             "carbon_per_cell": overall["carbon"]["total"] / cells,
             "daily_cost": overall["costs"]["total"], "daily_energy": overall["energy"]["total"],
             "daily_carbon": overall["carbon"]["total"]}
+    # Manufactured energy, not electricity consumed by the factory.
+    if "cell_capacity_kwh" in result.get("product", {}):
+        energy_output = float(cells) * float(result["product"]["cell_capacity_kwh"])
+        if not math.isfinite(energy_output) or energy_output <= 0:
+            raise ValueError("Produced battery energy must be positive for cost per kWh.")
+        result_metrics["cost_per_kwh"] = float(overall["costs"]["total"]) / energy_output
+    if not all(math.isfinite(float(value)) for value in result_metrics.values()):
+        raise ValueError("A KPI is not finite.")
+    return {key:float(value) for key,value in result_metrics.items()}
 
 
-def run_uncertainty(request, equipment_lookup, baseline, evaluate):
+def run_uncertainty(request, equipment_lookup, baseline, evaluate, equipment_overrides=None, scientific_sampler=None):
     options = request.uncertainty
+    mode = getattr(options, "mode", "equipment")
+    if mode in ("scientific", "combined") and scientific_sampler is None:
+        fail("Scientific Monte Carlo requires a captured scientific model.")
     tech_by_step = {(t.get("branch"), t.get("uncertainty_step_id")): t for t in baseline["technologies"]
                     if t.get("uncertainty_step_id") is not None}
     selected = []
@@ -81,7 +93,7 @@ def run_uncertainty(request, equipment_lookup, baseline, evaluate):
     for branch in ("cathode", "anode", "assembly"):
         for step in getattr(request, f"{branch}_route"):
             parameter = step.uncertainty_parameter
-            if parameter is None:
+            if parameter is None or mode == "scientific":
                 continue
             identity = (branch, step.id)
             label = f"{branch}: {step.technology_name or step.technology_id}"
@@ -96,7 +108,12 @@ def run_uncertainty(request, equipment_lookup, baseline, evaluate):
             if machine.get("capacity_method") not in methods:
                 fail(f"{label}: {parameter} is not used by this equipment's capacity calculation")
             try:
-                low, high = bounds(equipment_lookup[step.technology_id], parameter)
+                if scientific_sampler is not None:
+                    scientific_sampler.reject_overlap(branch, getattr(step, "matrix_occurrence_id", None) or step.id,
+                                                      PARAMETERS[parameter][:2])
+                row = equipment_lookup[step.technology_id]
+                override = (equipment_overrides or {}).get((branch, getattr(step, "matrix_occurrence_id", None) or step.id))
+                low, high = bounds({**row, **override} if override else row, parameter)
             except ValueError as exc:
                 fail(f"{label}: {exc}")
             if machine.get("capacity_method") == "roll_cycle" and high > machine["available_minutes_day"]:
@@ -106,10 +123,15 @@ def run_uncertainty(request, equipment_lookup, baseline, evaluate):
                              "parameter": parameter, "unit": unit, "key": low_key,
                              "minimum": low, "maximum": high,
                              "baseline_machines": machine["machines"]})
-    if not selected:
+    if not selected and mode != "scientific":
         fail("Select at least one eligible process step for uncertainty analysis")
 
     rng = random.Random(options.seed)
+    scientific_rng = random.Random(options.seed ^ 0xA7C3915D)
+    equipment_series = {i: {"branch": t.get("branch"), "technology_name": t.get("technology_name"),
+                            "process":t.get("process"), "technology_id":t.get("technology_id"),
+                            "baseline": t["machines"]["machines"], "values":[]}
+                        for i,t in enumerate(baseline["technologies"]) if isinstance(t.get("machines"),dict)}
     baseline_metrics = metrics(baseline)
     distributions = {key: [] for key in baseline_metrics}
     step_samples = {s["identity"]: [] for s in selected}
@@ -122,10 +144,25 @@ def run_uncertainty(request, equipment_lookup, baseline, evaluate):
             sampled[s["identity"]] = (s["key"], value)
             step_samples[s["identity"]].append(value)
         try:
-            result = evaluate(sampled)
-        except ValueError as exc:
+            if scientific_sampler is None:
+                result = evaluate(sampled)
+            else:
+                result = evaluate(sampled, scientific_sampler.draw(scientific_rng))
+            sampled_metrics = metrics(result)
+            if set(sampled_metrics) != set(baseline_metrics):
+                raise ValueError("The sampled result does not contain the same KPI fields as the nominal result.")
+            for i, series in equipment_series.items():
+                tech = result["technologies"][i]
+                if (tech.get("branch"),tech.get("technology_id")) != (series["branch"],series["technology_id"]):
+                    raise ValueError("A sampled result changed the manufacturing route identity.")
+                series["values"].append(tech["machines"]["machines"])
+        except (ValueError, ZeroDivisionError, OverflowError) as exc:
             fail(f"Uncertainty iteration {iteration + 1} is infeasible: {exc}")
-        for key, value in metrics(result).items():
+        except HTTPException as exc:
+            if exc.status_code != 422:
+                raise
+            fail(f"Uncertainty iteration {iteration + 1} is infeasible: {exc.detail}")
+        for key, value in sampled_metrics.items():
             distributions[key].append(value)
         for tech in result["technologies"]:
             identity = (tech.get("branch"), tech.get("uncertainty_step_id"))
@@ -142,7 +179,11 @@ def run_uncertainty(request, equipment_lookup, baseline, evaluate):
                       "daily_capacity_per_machine": summarize(step_capacity[identity]),
                       "cost_correlation": correlation(step_samples[identity], distributions["cost_per_cell"])})
     histograms = {key: histogram(values) for key, values in distributions.items()}
-    return {"distribution": "uniform", "iterations": options.iterations, "seed": options.seed,
+    return {"distribution": "uniform" if mode == "equipment" else "uniform_feasible_scientific_weights",
+            "mode":mode, "iterations": options.iterations, "seed": options.seed,
+            "scientific":scientific_sampler.metadata() if scientific_sampler is not None else None,
+            "equipment_requirements":[{**{k:v for k,v in series.items() if k != "values"}, "position":i+1,
+                                       **summarize(series["values"],discrete=True)} for i,series in equipment_series.items()],
             "production_mode": baseline.get("production_mode", "finished_cells"),
             "metrics": {key: {"deterministic": baseline_metrics[key],
                               **summarize(values, discrete=key in ("machines", "operators"))}

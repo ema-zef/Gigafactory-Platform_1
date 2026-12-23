@@ -15,7 +15,7 @@ test('every parameter at a shared point gets its own full-name or short-label ca
  const points = [
   {id:'A',label:'Mixing speed',code:'P01',outgoing:2,incoming:3},
   {id:'B',label:'Slurry viscosity',code:'IP01',outgoing:2,incoming:3},
-  {id:'C',label:'Drying temperature',code:'P03',outgoing:1,incoming:0},
+  {id:'C',label:'Drying temperature',code:'P03 (Assembly 4)',outgoing:1,incoming:0},
  ];
  const callouts = createInfluenceCallouts(points);
  assert.deepEqual(callouts.map(item => item.text), points.map(point => point.label));

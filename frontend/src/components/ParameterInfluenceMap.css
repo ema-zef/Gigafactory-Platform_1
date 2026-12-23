@@ -4,29 +4,11 @@
 .influence-map-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 16px; padding: 8px 0 12px; }
 .influence-map-controls label { display: flex; align-items: center; gap: 6px; }
 .influence-map-controls select { max-width: min(400px, 75vw); }
-.influence-map-layout { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 8px; align-items: start; }
-.influence-map-chart { min-width: 0; }
+.influence-map-chart { min-width: 0; overflow-x: auto; }
 .influence-map-selection { padding: 8px 12px; background: #eef4ff; border-radius: 6px; }
-.influence-map-legend { display: grid; gap: 9px; padding-top: 45px; font: 13px/1.3 Arial, sans-serif; color: #172033; }
 .influence-legend-card { border: 1px solid #667085; border-radius: 5px; padding: 12px; background: #fff; }
-.influence-legend-card h4 { font-size: 15px; margin: 0 0 5px; color: #111827; }
 .influence-legend-card p { margin: 0 0 8px; }
-.influence-balance-gradient { height: 24px; border: 1px solid #64748b; background: linear-gradient(to right, #1255d9, #fff, #e60025); margin-top: 10px; }
-.influence-balance-ticks, .influence-balance-captions { display: flex; justify-content: space-between; margin-top: 5px; gap: 5px; font-size: 11px; }
-.influence-balance-captions span { flex: 1; text-align: center; }
-.influence-balance-captions span:first-child { color: #1641a1; text-align: left; }
-.influence-balance-captions span:last-child { color: #bd0024; text-align: right; }
-.influence-size-legend { display: flex; justify-content: space-around; align-items: flex-end; gap: 8px; margin-top: 12px; }
-.influence-size-legend > div { display: flex; align-items: center; flex-direction: column; gap: 5px; }
-.influence-size-legend > div > span:first-child { border-radius: 50%; background: #b8b8b8; border: 1px solid #666; display: block; }
-.influence-quadrant-key { display: grid; grid-template-columns: 42px 1fr; gap: 10px; margin-top: 12px; }
-.influence-quadrant-key > span { height: 48px; border-radius: 5px; }
-.influence-quadrant-key p { margin: 3px 0 0; }
-.influence-threshold-note { font-size: 11px; color: #475467; margin-top: 12px !important; }
+.influence-parameter-key { font-size: 1.5em; }
 .influence-parameter-key summary { cursor: pointer; font-weight: 600; }
 .influence-parameter-key ul { padding-left: 0; list-style: none; max-height: 240px; overflow: auto; }
 .influence-parameter-key li { overflow-wrap: anywhere; margin-top: 6px; }
-@media (max-width: 1000px) {
-  .influence-map-layout { grid-template-columns: minmax(0, 1fr); }
-  .influence-map-legend { grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); padding-top: 0; }
-}

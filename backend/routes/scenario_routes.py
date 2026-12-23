@@ -24,6 +24,8 @@ class InterdependencyRelationship(BaseModel):
     target: InterdependencyIdentifier
     direction: Literal['increase', 'decrease']
     weight: float | None = Field(default=None, strict=True, ge=0.1, le=1, multiple_of=0.1)
+    weight_uncertainty: int | None = Field(default=None, strict=True, ge=0, le=99)
+    sensitivity_category: Literal['weak', 'moderate', 'strong'] | None = None
 
     @field_validator('source', 'target')
     @classmethod
@@ -39,6 +41,10 @@ class InterdependencyRelationship(BaseModel):
 
     @model_validator(mode='after')
     def validate_distinct_parameters(self):
+        if self.weight_uncertainty is not None and self.weight is None:
+            raise ValueError('Weight uncertainty requires a nominal contribution weight')
+        if self.sensitivity_category is not None and self.weight is None:
+            raise ValueError('Sensitivity category requires a nominal contribution weight')
         if self.source == self.target:
             raise ValueError(
                 'An interdependency relationship cannot reference itself'
@@ -157,7 +163,7 @@ def list_scenarios(user: User = Depends(current_user)):
 
 @router.get('/capabilities')
 def scenario_capabilities(user: User = Depends(current_user)):
-    return {'occurrence_contribution_weights': True}
+    return {'occurrence_contribution_weights': True, 'contribution_weight_uncertainty': True, 'relationship_sensitivity_categories': True, 'kpi_parameter_cases': True, 'scientific_monte_carlo': True}
 
 @router.get('/{scenario_id}')
 def get_scenario(scenario_id: int, user: User = Depends(current_user)):

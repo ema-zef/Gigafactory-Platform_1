@@ -146,6 +146,18 @@ export function canonicalMatrixParameterName(process, parameterName) {
   return `${processPart}_${parameterPart}`;
 }
 
+// Inspect all configured route fields, including excluded ones, to distinguish
+// a missing legacy group from an unresolved match on an eligible occurrence.
+export function routeEquipmentGroupNames(steps) {
+  if (!Array.isArray(steps) || steps.some(step => !step?.equipmentRecord ||
+      typeof step.equipmentRecord !== "object" || Array.isArray(step.equipmentRecord) ||
+      !String(step.process ?? "").trim())) return null;
+  return [...new Set(steps.flatMap(step => Object.keys(step.equipmentRecord)
+    .filter(field => !MATRIX_EXCLUDED_FIELDS.has(field))
+    .map(field => canonicalMatrixParameterName(step.process, field))
+    .filter(Boolean)))].sort();
+}
+
 export function groupCanonicalEquipmentParameters(steps = []) {
   const groups = new Map();
 
@@ -184,11 +196,46 @@ return [...groups.values()];
 
 }
 
+// Electrode equivalence ignores the side and a trailing machine number, not
+// the parameter field or internal process-stage names (e.g. Coating vs Drying).
+export function electrodeProcessKey(process) {
+  return String(process ?? "").trim().replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .toLowerCase().split(/[^a-z0-9]+/)
+    .filter(token => token && !/^(?:cathode|cath|anode|ano)$/.test(token))
+    .join("_").replace(/_\d+$/, "");
+}
+
+// Count ALL in-house route occurrences before filtering parameters. This keeps
+// the electrode pairing stable if a repeated machine has no eligible or numeric
+// fields. Repeated equivalent processes require equal counts and clear order.
+function electrodeProcessSlots(steps) {
+  const groups = new Map(), slots = new Map();
+  for (const step of steps) {
+    if (!["cathode", "anode"].includes(step.branch)) continue;
+    const process = electrodeProcessKey(step.process);
+    if (!process) continue;
+    const key = JSON.stringify([step.branch, process]);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(step);
+  }
+  for (const group of groups.values()) {
+    const ordered = [...group].sort((a, b) => Number(a.position) - Number(b.position));
+    const validOrder = group.length === 1 || (
+      ordered.every(step => Number.isInteger(Number(step.position)) && Number(step.position) > 0) &&
+      new Set(ordered.map(step => Number(step.position))).size === group.length);
+    ordered.forEach((step, index) => {
+      slots.set(step, { process: electrodeProcessKey(step.process), count: group.length, index: validOrder ? index : null });
+    });
+  }
+  return slots;
+}
+
 // Occurrence identity is distinct from the shared parameter-label identity.
 // Use the saved step UUID, not position or equipment ID, so moving a step or
 // repeating identical equipment does not move weights between processes.
-export function buildOccurrenceEquipmentParameters(steps = []) {
-  return steps.flatMap(step => getEligibleEquipmentParameters(step.equipmentRecord).flatMap(parameter => {
+export function buildOccurrenceEquipmentParameters(steps = [], parameterSelector = getEligibleEquipmentParameters) {
+  const slots = electrodeProcessSlots(steps);
+  return steps.flatMap(step => parameterSelector(step.equipmentRecord).flatMap(parameter => {
     const name = canonicalMatrixParameterName(step.process, parameter.name);
     const occurrenceId = step.occurrenceId ?? step.stepId;
     if (!name || !step.branch || occurrenceId == null) return [];
@@ -198,10 +245,26 @@ export function buildOccurrenceEquipmentParameters(steps = []) {
       name,
       value: JSON.stringify(["equipment_occurrence", branch, String(occurrenceId), name]),
       labelIdentifier: JSON.stringify(["equipment", name]),
+      parameterName: parameter.name,
+      process: step.process,
+      electrodeProcessSlot: slots.get(step),
+      stepId: step.stepId,
+      equipmentId: step.equipmentId,
+      referenceValue: parameter.value,
       occurrenceLabel: `${branch.charAt(0).toUpperCase() + branch.slice(1)} ${position}`,
       label: `${branch.charAt(0).toUpperCase() + branch.slice(1)} ${position} / ${name}`,
     }];
   }));
+}
+
+// Route-specific overrides are the effective reference for this analysis.
+// Keep the original configured value alongside it, and reject stale overrides
+// from an equipment occurrence that has since been replaced.
+export function resolveMatrixReferenceOption(option, overrides, overrideEquipmentIds) {
+  if (option.stepId == null || option.equipmentId == null) return option;
+  const id = String(option.stepId);
+  if (String(overrideEquipmentIds[id]) !== String(option.equipmentId) || !Object.hasOwn(overrides[id] ?? {}, option.parameterName)) return option;
+  return { ...option, originalReferenceValue: option.referenceValue, referenceValue: overrides[id][option.parameterName], referenceOverridden: true };
 }
 // JSON tuple whitespace must not change parameter identity after serialization.
 function normalizeParameterIdentifier(value) {
@@ -215,6 +278,8 @@ function normalizeParameterIdentifier(value) {
   } catch { /* Plain legacy identifiers remain intact for diagnosis. */ }
   return identifier;
 }
+
+export const currentMatrixParameters = parameters => parameters.filter(parameter => !parameter.legacy);
 
 export function normalizeMatrixRelationships(relationships) {
   if (!Array.isArray(relationships)) return [];
@@ -236,7 +301,11 @@ export function normalizeMatrixRelationships(relationships) {
     const weight = relationship?.weight;
     const units = Math.round(weight * 10);
     const validWeight = typeof weight === "number" && units >= 1 && units <= 10 && Math.abs(weight * 10 - units) < 1e-8;
-    normalized.push({ source, target, direction, ...(validWeight ? { weight: units / 10 } : {}) });
+    const uncertainty = relationship?.weight_uncertainty;
+    const validUncertainty = Number.isInteger(uncertainty) && uncertainty >= 0 && uncertainty <= 99;
+    const category = relationship?.sensitivity_category;
+    const validCategory = ["weak", "moderate", "strong"].includes(category);
+    normalized.push({ source, target, direction, ...(validWeight ? { weight: units / 10, ...(validUncertainty && uncertainty > 0 ? { weight_uncertainty: uncertainty } : {}), ...(validCategory ? { sensitivity_category: category } : {}) } : {}) });
   }
   return normalized;
 }

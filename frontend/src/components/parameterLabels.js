@@ -30,3 +30,9 @@ export function withParameterLabels(parameters, labels = {}) {
 export function parameterExportLabel(parameter) {
   return parameter.code ? `${parameter.code} · ${parameter.label}` : parameter.label;
 }
+
+// Interactive editors use compact names; IDs and export labels stay intact.
+export function directionalParameterName(parameter) {
+  if (parameter.legacy) return parameter.label;
+  return parameter.label.split(" / ").at(-1).trim();
+}

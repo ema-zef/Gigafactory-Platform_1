@@ -5,7 +5,9 @@ import "./ParameterInfluenceMap.css";
 import plotlyFactory from "react-plotly.js/factory";
 import Plotly from "plotly.js-dist-min";
 import { buildParameterInfluence } from "./parameterInfluence.js";
+import { currentMatrixParameters } from "./interdependencyMatrix.js";
 import { createInfluenceCallouts, positionInfluenceLabels } from "./parameterInfluenceLabels.js";
+import { influenceChartMargins, influenceMapLegend, influenceTextScale } from "./influenceMapLegend.js";
 
 // Vite can expose the CommonJS default as either a function or a module object.
 const createPlotlyComponent = typeof plotlyFactory === "function"
@@ -18,18 +20,18 @@ const quadrants = [
   { key: "low", label: "Low Connectivity", color: "#e5e5e5", description: "Low incoming influence · Low outgoing influence", meaning: "Peripheral parameter" },
   { key: "driver", label: "Driver / Influencer", color: "#d5fad4", description: "Low incoming influence · High outgoing influence", meaning: "More influencing than influenced" },
 ];
-const config = { displaylogo: false, responsive: true };
+const config = { displaylogo: false, responsive: true, toImageButtonOptions: { filename: "parameter-influence-map", width: null, height: null, scale: 2 } };
+const colorscale = [[0, "#1255d9"], [0.5, "#ffffff"], [1, "#e60025"]];
 const escapePlotText = text => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 
 export default function ParameterInfluenceMap({ parameters, relationships }) {
   const [selectedId, setSelectedId] = useState("");
   const [showLabels, setShowLabels] = useState(true);
-  const [shortLabels, setShortLabels] = useState(true);
-  const [chartSize, setChartSize] = useState({ width: 800, height: 500 });
+  const [chartSize, setChartSize] = useState({ width: 800 * influenceTextScale, height: 500 * influenceTextScale });
   const chartObserver = useRef(null);
   const measureChart = (_figure, graph) => {
     if (!graph.clientWidth || !graph.clientHeight) return;
-    const next = { width: Math.max(200, graph.clientWidth - 105), height: Math.max(200, graph.clientHeight - 133) };
+    const next = { width: Math.max(200, graph.clientWidth - influenceChartMargins.l - influenceChartMargins.r), height: Math.max(200, graph.clientHeight - influenceChartMargins.t - influenceChartMargins.b) };
     setChartSize(previous => previous.width === next.width && previous.height === next.height ? previous : next);
   };
   const stopObservingChart = () => {
@@ -53,7 +55,7 @@ export default function ParameterInfluenceMap({ parameters, relationships }) {
     chartObserver.current.observe(graph);
   };
   const { points, outgoingMedian, incomingMedian, edgeCount } = useMemo(
-    () => buildParameterInfluence(parameters, relationships),
+    () => buildParameterInfluence(currentMatrixParameters(parameters), relationships),
     [parameters, relationships]
   );
   const selected = points.find(point => point.id === selectedId);
@@ -83,7 +85,7 @@ export default function ParameterInfluenceMap({ parameters, relationships }) {
     group.push(point);
     positions.set(position, group);
   }
-  const callouts = createInfluenceCallouts(points, shortLabels);
+  const callouts = createInfluenceCallouts(points, true);
   const labels = new Map(callouts.map(callout => [callout.id, callout.text]));
   const plotPoints = [...positions.values()].flatMap(group => {
     const ordered = [...group].sort((a, b) => b.impact - a.impact);
@@ -98,7 +100,7 @@ export default function ParameterInfluenceMap({ parameters, relationships }) {
     y: plotPoints.map(point => point.incoming),
     text: plotPoints.map(point => escapePlotText(labels.get(point.id) ?? "")),
     textposition: "top center",
-    textfont: { size: 11, color: "#172033" },
+    textfont: { size: 11 * influenceTextScale, color: "#172033" },
     customdata: plotPoints.map(point => [
       escapePlotText(point.label),
       point.balance,
@@ -113,7 +115,7 @@ export default function ParameterInfluenceMap({ parameters, relationships }) {
       color: plotPoints.map(point => point.balance),
       cmin: -maxBalance,
       cmax: maxBalance,
-      colorscale: [[0, "#1255d9"], [0.5, "#ffffff"], [1, "#e60025"]],
+      colorscale,
       showscale: false,
       colorbar: { title: { text: "Balance" }, thickness: 14 },
       opacity: 0.9,
@@ -147,30 +149,31 @@ export default function ParameterInfluenceMap({ parameters, relationships }) {
       xanchor: right ? "right" : "left", yanchor: upper ? "top" : "bottom",
       align: right ? "right" : "left", showarrow: false,
       text: `<b>${quadrant.label}</b><br>${quadrant.description.replace(" · ", "<br>")}`,
-      font: { size: 12, color: quadrant.key === "receiver" ? "#103b85" : quadrant.key === "central" ? "#885000" : "#22332a" },
-      bgcolor: "rgba(255,255,255,0.55)", borderpad: 4,
+      font: { size: 12 * influenceTextScale, color: quadrant.key === "receiver" ? "#103b85" : quadrant.key === "central" ? "#885000" : "#22332a" },
+      bgcolor: "rgba(255,255,255,0.55)", borderpad: 4 * influenceTextScale,
     };
   });
   annotations.push(
-    { x: outgoingMedian, y: 1, yref: "paper", text: `Median outgoing = ${outgoingMedian}`, showarrow: true, ax: 0, ay: -28, font: { size: 12 }, arrowcolor: "#475569" },
-    { y: incomingMedian, x: 1, xref: "paper", text: `Median incoming = ${incomingMedian}`, showarrow: false, xanchor: "right", yshift: 12, font: { size: 12 }, bgcolor: "rgba(255,255,255,0.8)" }
+    { x: outgoingMedian, y: 1, yref: "paper", text: `Median outgoing = ${outgoingMedian}`, showarrow: true, ax: 0, ay: -28 * influenceTextScale, font: { size: 12 * influenceTextScale }, arrowcolor: "#475569" },
+    { y: incomingMedian, x: 1, xref: "paper", text: `Median incoming = ${incomingMedian}`, showarrow: false, xanchor: "right", yshift: 12 * influenceTextScale, font: { size: 12 * influenceTextScale }, bgcolor: "rgba(255,255,255,0.8)" }
   );
   if (showLabels) {
-    positionInfluenceLabels(callouts, xRange, yRange, chartSize.width, chartSize.height).forEach(({ x, y, text, ax, ay }) => {
+    positionInfluenceLabels(callouts, xRange, yRange, chartSize.width, chartSize.height, influenceTextScale).forEach(({ x, y, text, ax, ay }) => {
       annotations.push({
         x, y, text: escapePlotText(text),
         showarrow: true, arrowhead: 0, arrowwidth: 1, arrowcolor: "#64748b", ax, ay,
-        bgcolor: "rgba(255,255,255,0.94)", bordercolor: "#aeb7c2", borderwidth: 1, borderpad: 3,
-        font: { size: 11, color: "#172033" },
+        bgcolor: "rgba(255,255,255,0.94)", bordercolor: "#aeb7c2", borderwidth: 1, borderpad: 3 * influenceTextScale,
+        font: { size: 11 * influenceTextScale, color: "#172033" },
       });
     });
   }
+  const legend = influenceMapLegend({ quadrants, maxBalance, maxImpact, diameter, colorscale });
 
   return (
     <FullscreenPanel title="Parameter Influence Map" showTitle={false}>{expanded => <>
       <div className="influence-map-title">
         <h2>Parameter Influence Map</h2>
-        <p>Position, color and size show each connected parameter’s role in the system (n = {points.length})</p>
+        <p>Position, color and size show each connected parameter’s role in the current scenario (n = {points.length})</p>
       </div>
       <div className="influence-map-controls">
         <label>Inspect parameter{" "}
@@ -180,7 +183,6 @@ export default function ParameterInfluenceMap({ parameters, relationships }) {
           </select>
         </label>
         <label><input type="checkbox" checked={showLabels} onChange={event => setShowLabels(event.target.checked)} /> Show labels</label>
-        <label><input type="checkbox" checked={shortLabels} onChange={event => setShortLabels(event.target.checked)} /> Short labels</label>
         <span>{edgeCount} relationships</span>
       </div>
       {selected && <p aria-live="polite" className="influence-map-selection">
@@ -192,45 +194,25 @@ export default function ParameterInfluenceMap({ parameters, relationships }) {
           <Plot data={data} layout={{
             autosize: true,
             uirevision: JSON.stringify([outgoingMedian, incomingMedian, maxX, maxY]),
-            margin: { l: 85, r: 20, t: 48, b: 85 },
-            font: { family: "Arial, sans-serif", color: "#172033" },
+            margin: influenceChartMargins,
+            font: { family: "Arial, sans-serif", size: 12 * influenceTextScale, color: "#172033" },
+            hoverlabel: { font: { size: 13 * influenceTextScale } },
             plot_bgcolor: "white", paper_bgcolor: "white",
-            xaxis: { title: { text: "<b>Outgoing influence</b><br>(Number of other parameters this parameter impacts)", standoff: 15 }, range: xRange, tickformat: "d", dtick: Math.max(1, Math.ceil(maxX / 12)), zeroline: false, gridcolor: "rgba(100,116,139,0.1)", showline: true, mirror: true, linecolor: "#475569" },
-            yaxis: { title: { text: "<b>Incoming influence</b><br>(Number of parameters that impact this parameter)", standoff: 12 }, range: yRange, tickformat: "d", dtick: Math.max(1, Math.ceil(maxY / 12)), zeroline: false, gridcolor: "rgba(100,116,139,0.1)", showline: true, mirror: true, linecolor: "#475569" },
-            shapes, annotations,
+            xaxis: { title: { text: "<b>Outgoing influence</b><br>(Number of other parameters this parameter impacts)", font: { size: 14 * influenceTextScale }, standoff: 15 * influenceTextScale }, range: xRange, tickformat: "d", dtick: Math.max(1, Math.ceil(maxX / 12)), zeroline: false, gridcolor: "rgba(100,116,139,0.1)", showline: true, mirror: true, linecolor: "#475569" },
+            yaxis: { title: { text: "<b>Incoming influence</b><br>(Number of parameters that impact this parameter)", font: { size: 14 * influenceTextScale }, standoff: 12 * influenceTextScale }, range: yRange, tickformat: "d", dtick: Math.max(1, Math.ceil(maxY / 12)), zeroline: false, gridcolor: "rgba(100,116,139,0.1)", showline: true, mirror: true, linecolor: "#475569" },
+            shapes: [...shapes, ...legend.shapes], annotations: [...annotations, ...legend.annotations],
           }} config={config} useResizeHandler onInitialized={initializeChart} onUpdate={measureChart} onPurge={stopObservingChart}
-            style={{ width: "100%", height: expanded ? "calc(100vh - 245px)" : 650, minHeight: 520 }}
+            style={{ width: "100%", minWidth: 720 * influenceTextScale, height: expanded ? "calc(100vh - 245px)" : 650 * influenceTextScale, minHeight: 650 * influenceTextScale }}
             onClick={({ points: hits }) => {
               const point = plotPoints[hits[0]?.pointIndex];
               if (point) setSelectedId(point.id);
             }}
           />
         </div>
-        <aside className="influence-map-legend" aria-label="Map legend">
-          <section className="influence-legend-card">
-            <h4>Color: Influence balance</h4><p>Outgoing − Incoming</p>
-            <div className="influence-balance-gradient" />
-            <div className="influence-balance-ticks">{[-maxBalance, -maxBalance / 2, 0, maxBalance / 2, maxBalance].map(value => <span key={value}>{value}</span>)}</div>
-            <div className="influence-balance-captions"><span>More influenced</span><span>Balanced</span><span>More influencing</span></div>
-          </section>
-          <section className="influence-legend-card">
-            <h4>Bubble size: Propagated impact</h4><p>Distinct other parameters ultimately reached, directly or indirectly</p>
-            <div className="influence-size-legend">{[...new Set([0, Math.ceil(maxImpact / 4), Math.ceil(maxImpact / 2), maxImpact])].map(impact => <div key={impact}>
-              <span aria-hidden="true" style={{ width: diameter(impact), height: diameter(impact) }} /><span>{impact}</span>
-            </div>)}</div>
-          </section>
-          <section className="influence-legend-card">
-            <h4>Quadrant interpretation</h4>
-            {[quadrants[1], quadrants[0], quadrants[3], quadrants[2]].map(quadrant => <div key={quadrant.key} className="influence-quadrant-key">
-              <span aria-hidden="true" style={{ background: quadrant.color }} /><div><strong>{quadrant.label}</strong><p>{quadrant.description}</p><small>({quadrant.meaning})</small></div>
-            </div>)}
-            <p className="influence-threshold-note">Medians use only parameters with at least one incoming or outgoing relationship. High influence is above the corresponding median; equal values stay on the low side.</p>
-          </section>
           <details className="influence-legend-card influence-parameter-key"><summary>Parameter label key</summary>
             <p>Every parameter has its own label and leader line, including parameters sharing the same coordinates. Select a parameter above to inspect it.</p>
             <ul>{points.map(point => <li key={point.id}><strong>{codes.get(point.id)}</strong> {point.label}</li>)}</ul>
           </details>
-        </aside>
       </div>
     </>}</FullscreenPanel>
   );

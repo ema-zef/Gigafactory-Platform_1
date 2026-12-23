@@ -1,18 +1,27 @@
 
 import useParameterLabels from "./useParameterLabels.js";
-import { parameterExportLabel } from "./parameterLabels.js";
+import { directionalParameterName, parameterExportLabel } from "./parameterLabels.js";
 import ParameterDependencyGrid from "./ParameterDependencyGrid.jsx";
 import MatrixContributionWeights from "./MatrixContributionWeights.jsx";
+import ScientificWeightAnalysis from "./ScientificWeightAnalysis.jsx";
 import RouteSectionDisclosure from "./RouteSectionDisclosure.jsx";
+import { equipmentUnits } from "./equipmentUnits.js";
+import { productUnits } from "./productUnits.js";
+import { productionUnits } from "./productionUnits.js";
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import {
   getEligibleEquipmentParameters,
   getEligibleRecordParameters,
   getMatrixParameterValue,
   buildOccurrenceEquipmentParameters,
-  groupCanonicalEquipmentParameters,
+  routeEquipmentGroupNames,
+  resolveMatrixReferenceOption,
 } from "./interdependencyMatrix.js";
-import { initializeMatrixWeights, migrateUnambiguousMatrixRelationships, incomingGroups, matrixWeightsValid, MAX_INFLUENCES, setMatrixWeight, updateMatrixDependency } from "./matrixWeights.js";
+import { initializeMatrixWeights, incomingGroups, MAX_INFLUENCES, setMatrixWeight, setMatrixWeightUncertainty, setMatrixSensitivity, restoreMissingSensitivityCategories, updateMatrixDependency } from "./matrixWeights.js";
+import { matrixWeightIssues, issueTotalLabel, validationParameterLabel } from "./matrixWeightValidation.js";
+
+import { currentAnalysisScope } from "./currentAnalysisScope.js";
+import { relationshipAuthoringScope, hasNumericParameterValue, productParameterAvailability } from "./relationshipAuthoringScope.js";
 
 const ParameterInfluenceMap = lazy(() => import("./ParameterInfluenceMap.jsx"));
 
@@ -33,7 +42,16 @@ export default function InterdependencyMatrix({
     routeId = null,
     isLoaded = false,
     initialRelationships = undefined,
-    onRelationshipsChange = null
+    onRelationshipsChange = null,
+    onUseSimulationCase = null,
+    referenceId = null,
+    savedKpiReferenceName = null,
+    analysedScenarioName = null,
+    studySnapshotKey = null,
+    onScientificSnapshotChange = null,
+    onScenarioStudyCapture = null,
+    onLatestJointResult = null,
+    jointContextKey = null
 }) {
 
 const productionParameters =
@@ -48,7 +66,8 @@ const manualDependenciesStorageKey = routeId
 
 const [manualDependencies, setManualDependencies] = useState(() => {
   if (initialRelationships !== undefined) {
-    return initializeMatrixWeights(initialRelationships);
+    try { return restoreMissingSensitivityCategories(initialRelationships, JSON.parse(storage?.getItem(manualDependenciesStorageKey) ?? "[]")); }
+    catch { return initializeMatrixWeights(initialRelationships); }
   }
   try {
     const saved = storage?.getItem(manualDependenciesStorageKey);
@@ -74,6 +93,7 @@ const [manualDependencies, setManualDependencies] = useState(() => {
 });
 const [dependencySource, setDependencySource] = useState("");
 const [dependencyTarget, setDependencyTarget] = useState("");
+const [scientificModels, setScientificModels] = useState({});
 
 useEffect(() => {
   if (!routeId || !isLoaded) return;
@@ -104,17 +124,8 @@ useEffect(() => {
 }, [manualDependencies, routeId, isLoaded, onRelationshipsChange]);
 
 const occurrenceOptions = useMemo(() => buildOccurrenceEquipmentParameters(steps), [steps]);
-useEffect(() => {
-  setManualDependencies(previous => migrateUnambiguousMatrixRelationships(previous, occurrenceOptions));
-}, [occurrenceOptions]);
-
-const legacyIds = new Set(manualDependencies.flatMap(edge => [edge.source, edge.target]));
-const legacyOptions = groupCanonicalEquipmentParameters(steps)
-  .filter(option => legacyIds.has(option.value))
-  .map(option => ({ ...option, legacy: true, label: `Legacy grouped / ${option.label}` }));
 const rawDependencyParameterOptions = [
-  ...occurrenceOptions,
-  ...legacyOptions,
+  ...occurrenceOptions.map(option => ({ ...option, referenceUnit: equipmentUnits[option.parameterName] ?? "" })),
 
   ...(productionRecord
     ? productionParameters.map(parameter => ({
@@ -124,6 +135,8 @@ const rawDependencyParameterOptions = [
           parameter.name
         ]),
         label: `Production / ${parameter.name}`,
+        referenceValue: parameter.value,
+        referenceUnit: productionUnits[parameter.name] ?? "",
       }))
     : []),
 
@@ -135,38 +148,15 @@ const rawDependencyParameterOptions = [
           parameter.name
         ]),
         label: `Product / ${parameter.name}`,
+        referenceValue: parameter.value,
+        referenceUnit: productUnits[parameter.name] ?? "",
       }))
     : []),
 ];
 
 const { parameters: dependencyParameterOptions, status: parameterLabelStatus } = useParameterLabels(rawDependencyParameterOptions);
 
-const availableIds = new Set(dependencyParameterOptions.map(option => option.value));
-const unresolvedCount = manualDependencies.filter(relationship =>
-  !availableIds.has(relationship.source) || !availableIds.has(relationship.target)
-).length;
-
-const editorOptions = [...dependencyParameterOptions, ...[...legacyIds]
-  .filter(id => !availableIds.has(id))
-  .map(id => ({ value: id, label: `Unavailable parameter / ${id}`, legacy: true }))];
-const parameterById = new Map(editorOptions.map(option => [option.value, option]));
-const incoming = incomingGroups(manualDependencies);
-const targetRelationships = incoming.get(dependencyTarget) ?? [];
-const weightsValid = matrixWeightsValid(manualDependencies);
-const hasSelectedRelationship = targetRelationships.some(edge => edge.source === dependencySource);
-const selectedSourceOption = parameterById.get(dependencySource);
-const selectedTargetOption = parameterById.get(dependencyTarget);
-
-const canDefineRelationship =
-  dependencySource !== dependencyTarget &&
-  availableIds.has(dependencySource) && availableIds.has(dependencyTarget) &&
-  (hasSelectedRelationship || (!selectedSourceOption?.legacy && !selectedTargetOption?.legacy && targetRelationships.length < MAX_INFLUENCES));
-
-const updateManualDependency = direction => {
-  if (direction === null ? !hasSelectedRelationship : !canDefineRelationship) return;
-
-  setManualDependencies(previous => updateMatrixDependency(previous, dependencySource, dependencyTarget, direction));
-};
+const parameterById = new Map(dependencyParameterOptions.map(option => [option.value, option]));
 
 const [overrideEquipmentIds, setOverrideEquipmentIds] = useState(() => {
   try {
@@ -309,6 +299,69 @@ function updateParameterOverride(stepId, equipmentId, parameterName, value) {
   }));
 }
 
+  const resolvedParameters = new Map([...parameterById].map(([id, option]) => [id, resolveMatrixReferenceOption(option, parameterOverrides, overrideEquipmentIds)]));
+  const reviewScope = currentAnalysisScope(manualDependencies, resolvedParameters, {requireNumeric:true});
+  const currentScope = reviewScope;
+  const authoring = relationshipAuthoringScope(manualDependencies, resolvedParameters);
+  const editorOptions = authoring.options;
+  const analysisOptions = [...reviewScope.eligible.values()];
+  const visibleRelationships = reviewScope.storedActive;
+  const authoringIncoming = incomingGroups(authoring.visible);
+  const targetRelationships = authoringIncoming.get(dependencyTarget) ?? [];
+  const authoringBlocked = authoring.blockedTargets.has(dependencyTarget);
+  const selectedSourceOption = authoring.available.get(dependencySource);
+  const selectedTargetOption = authoring.available.get(dependencyTarget);
+  const hasSelectedRelationship = !authoringBlocked && targetRelationships.some(edge => edge.source === dependencySource);
+  const weightIssues = matrixWeightIssues(authoring.visible.filter(edge => !authoring.blockedTargets.has(edge.target)));
+  const responseReady = !!selectedTargetOption && hasNumericParameterValue(selectedTargetOption) &&
+    targetRelationships.every(edge => hasNumericParameterValue(authoring.available.get(edge.source)));
+
+  const canDefineRelationship = dependencySource !== dependencyTarget &&
+    !!selectedSourceOption && !!selectedTargetOption && !authoringBlocked &&
+    (hasSelectedRelationship || targetRelationships.length < MAX_INFLUENCES);
+
+  // The numeric review protects scientific calculations; the authoring
+  // review additionally protects groups whose selected target is not numeric.
+  const sourceReview = [...new Map([...reviewScope.unresolvedSources, ...authoring.unresolvedSources]
+    .map(edge => [JSON.stringify([edge.source,edge.target]),edge])).values()];
+  function removeDraftRelationship(source, target) {
+    if (sourceReview.some(edge => edge.source === source && edge.target === target) &&
+        !window.confirm("Remove this required source relationship from the current matrix draft? Remaining stored contribution ratings will be rebalanced using the existing star-weight rules. Saved scenarios and R0 are not modified.")) return;
+    setManualDependencies(previous => updateMatrixDependency(previous, source, target, null));
+  }
+
+  function updateManualDependency(direction) {
+    if (direction === null) {
+      if (hasSelectedRelationship) removeDraftRelationship(dependencySource,dependencyTarget);
+      return;
+    }
+    if (!canDefineRelationship) return;
+    setManualDependencies(previous => updateMatrixDependency(previous, dependencySource, dependencyTarget, direction));
+  }
+
+  function removeMissingInfluence(edge) {
+    if (!sourceReview.some(item => item.source === edge.source && item.target === edge.target)) return;
+    removeDraftRelationship(edge.source,edge.target);
+  }
+
+  const scientificSnapshotKey = JSON.stringify({
+    unresolvedSourceCount: reviewScope.unresolvedSources.length,
+    routeId, snapshotKey: studySnapshotKey,
+    selection: {
+      productRecordId: productRecord?.row_id ?? productRecord?.id ?? null,
+      productionRecordId: productionRecord?.id ?? null,
+      equipmentOccurrences: steps.map(step => [String(step.branch), String(step.occurrenceId ?? step.stepId)]),
+      equipmentGroupNames: routeEquipmentGroupNames(steps),
+    },
+    ready: !!productionRecord && !!productRecord && steps.every(step => !!step.equipmentRecord),
+    parameters: [...parameterById.values()].filter(option => !option.legacy)
+      .map(option => resolveMatrixReferenceOption(option, parameterOverrides, overrideEquipmentIds)),
+    relationships: manualDependencies, models: scientificModels,
+  });
+  useEffect(() => {
+    if (isLoaded && routeId && onScientificSnapshotChange) onScientificSnapshotChange(JSON.parse(scientificSnapshotKey));
+  }, [scientificSnapshotKey, isLoaded, routeId, onScientificSnapshotChange]);
+
   return (
     <section
       className="chart-card interdependency-matrix"
@@ -317,22 +370,40 @@ function updateParameterOverride(stepId, equipmentId, parameterName, value) {
       <RouteSectionDisclosure title="Hybrid Interdependency Matrix" heading="h2">
       {parameterLabelStatus && <p role="status">{parameterLabelStatus}</p>}
 
-      {unresolvedCount > 0 && <p role="status">
-        {unresolvedCount} saved relationship(s) reference parameters that are unavailable
-        or use older identifiers. They are preserved; check equipment and parameter eligibility.
-      </p>}
-      {legacyOptions.length > 0 && <p role="status">Legacy grouped relationships are retained. For independent process weights, replace ambiguous grouped links with the correct individual route occurrences.</p>}
-      {!weightsValid && <p role="alert">Some saved targets exceed the five-influence limit or have invalid weights. Select those targets and remove excess relationships before saving.</p>}
+      {currentScope.omittedGroupCount > 0 && <p role="status">{currentScope.omittedRelationshipCount} inactive relationship(s) hidden from the current matrix and influence map. Stored relationships remain unchanged.</p>}
+      {isLoaded && sourceReview.length > 0 && <div role="alert" style={{margin:"12px 0"}}>
+        <strong>{reviewScope.unresolvedSources.length > 0 ? "Scientific analysis paused" : "Relationship review required"} — {sourceReview.length} unavailable required source relationship(s).</strong>
+        <details><summary>Review unavailable influences</summary>
+          <p>Restore the required source in the selected route or configurator (including eligibility and a numeric value), or explicitly remove its relationship from this draft. Historical identifiers are not automatically remapped.</p>
+          <table className="results-table"><thead><tr><th>Current target</th><th>Required source to restore</th><th>Why unavailable</th><th>Action</th></tr></thead><tbody>
+            {sourceReview.map(edge => <tr key={JSON.stringify([edge.source,edge.target])}>
+              <td>{validationParameterLabel(edge.target,resolvedParameters)}</td>
+              <td>{validationParameterLabel(edge.source,resolvedParameters)}</td>
+              <td>{resolvedParameters.has(edge.source) ? "No usable numeric value" : "Not an eligible current parameter or uses a historical identifier"}</td>
+              <td><button type="button" onClick={()=>removeMissingInfluence(edge)}>Remove relationship…</button></td>
+            </tr>)}
+          </tbody></table>
+          <p>Removal changes the current draft only. To preserve the revised model permanently, save it as a new scenario.</p>
+        </details>
+      </div>}
+      {weightIssues.length > 0 && <div role="alert" style={{ margin: "12px 0", overflowX: "auto" }}>
+        <h3>Contribution weight validation</h3>
+        <p>{weightIssues.length} target parameter{weightIssues.length === 1 ? "" : "s"} cannot pass the current save validation. This report is read-only; existing relationships and saved scenarios have not been changed.</p>
+        <table className="results-table"><thead><tr><th>Target parameter</th><th>Influencing parameters</th><th>Total weight</th><th>Problem</th><th>Invalid or missing sources</th><th>Review</th></tr></thead><tbody>
+          {weightIssues.map(issue => <tr key={issue.target}><th title={issue.target}>{validationParameterLabel(issue.target, parameterById)}</th><td>{issue.count}</td><td>{issueTotalLabel(issue)}</td><td>{issue.problems.join("; ")}</td><td>{issue.invalidSources.length ? issue.invalidSources.map(id => validationParameterLabel(id,parameterById)).join(", ") : "—"}</td><td><button type="button" onClick={() => setDependencyTarget(issue.target)}>Inspect target</button></td></tr>)}
+        </tbody></table>
+        <p>Inspect target only selects the parameter for review. It does not change any relationships or weights.</p>
+      </div>}
 
       <ParameterDependencyGrid
-        parameters={dependencyParameterOptions}
-        relationships={manualDependencies}
+        parameters={analysisOptions}
+        relationships={visibleRelationships}
       />
 
       <Suspense fallback={<p>Loading the Parameter Influence Map…</p>}>
         <ParameterInfluenceMap
-          parameters={dependencyParameterOptions}
-          relationships={manualDependencies}
+          parameters={analysisOptions}
+          relationships={visibleRelationships}
         />
       </Suspense>
 
@@ -563,6 +634,11 @@ function updateParameterOverride(stepId, equipmentId, parameterName, value) {
           source-to-target direction. Manual relationships and
           formula-derived relationships will be identified separately.
         </p>
+        <p>All enabled parameters from the current route and selected records can be used to define relationships. Parameters marked “value required” need a numeric value before scientific calculation.</p>
+        {productRecord && ["sei_state","cei_state"].some(field=>["disabled","missing"].includes(productParameterAvailability(productRecord,field))) && <div role="status">
+          {["sei_state","cei_state"].filter(field=>productParameterAvailability(productRecord,field)==="disabled").length>0 && <p>{["sei_state","cei_state"].filter(field=>productParameterAvailability(productRecord,field)==="disabled").join(", ")}: enable these fields for the selected product in Product Configurator → Interdependency Parameters, save, then return to this route.</p>}
+          {["sei_state","cei_state"].filter(field=>productParameterAvailability(productRecord,field)==="missing").length>0 && <p>{["sei_state","cei_state"].filter(field=>productParameterAvailability(productRecord,field)==="missing").join(", ")}: not returned by the selected product's configuration record. Verify those fields exist and reload the product configuration.</p>}
+        </div>}
 
 <div style={{ marginBottom: 16 }}>
   <label htmlFor="dependency-source">
@@ -587,6 +663,7 @@ function updateParameterOverride(stepId, equipmentId, parameterName, value) {
     {editorOptions.map(option => (
       <label
         key={option.value}
+        title={parameterExportLabel(option)}
         style={{
           display: "block",
           padding: "5px 8px",
@@ -597,11 +674,12 @@ function updateParameterOverride(stepId, equipmentId, parameterName, value) {
         <input
           type="radio"
           name="dependency-source"
+          aria-label={parameterExportLabel(option)}
           value={option.value}
           checked={dependencySource === option.value}
           onChange={() => setDependencySource(option.value)}
         />
-        {" "}{parameterExportLabel(option)}
+        {" "}{directionalParameterName(option)}{!hasNumericParameterValue(option) && " (value required)"}
       </label>
     ))}
   </div>
@@ -629,6 +707,7 @@ function updateParameterOverride(stepId, equipmentId, parameterName, value) {
     {editorOptions.map(option => (
       <label
         key={option.value}
+        title={parameterExportLabel(option)}
         style={{
           display: "block",
           padding: "5px 8px",
@@ -639,11 +718,12 @@ function updateParameterOverride(stepId, equipmentId, parameterName, value) {
         <input
           type="radio"
           name="dependency-target"
+          aria-label={parameterExportLabel(option)}
           value={option.value}
           checked={dependencyTarget === option.value}
           onChange={() => setDependencyTarget(option.value)}
         />
-        {" "}{parameterExportLabel(option)}
+        {" "}{directionalParameterName(option)}{!hasNumericParameterValue(option) && " (value required)"}
       </label>
     ))}
   </div>
@@ -653,6 +733,7 @@ function updateParameterOverride(stepId, equipmentId, parameterName, value) {
     Select a Source Parameter and a Target Parameter,
     then define their directional relationship.
   </p>
+  {authoringBlocked && <p role="status">This group contains a source that is not eligible for the current route. Restore it or explicitly remove its relationship in Review unavailable influences before editing.</p>}
   {!hasSelectedRelationship && targetRelationships.length >= MAX_INFLUENCES && <p role="status">This target already has five influencing parameters. Remove one before adding another.</p>}
 
   <div style={{ display: "flex", flexWrap: "wrap", gap: 12 }}>
@@ -681,9 +762,20 @@ function updateParameterOverride(stepId, equipmentId, parameterName, value) {
     </button>
   </div>
 </div>
-<MatrixContributionWeights targetOption={selectedTargetOption} relationships={targetRelationships} parameterById={parameterById}
+<MatrixContributionWeights readOnly={authoringBlocked} responseReady={responseReady} targetOption={selectedTargetOption} relationships={targetRelationships} parameterById={authoring.available}
+  responseTerms={scientificModels[dependencyTarget]?.terms}
+  onResponseTermChange={(source, target, key, value) => setScientificModels(previous => ({ ...previous, [target]: { ...previous[target], terms: { ...previous[target]?.terms, [source]: { ...previous[target]?.terms?.[source], [key]: value } } } }))}
   onWeightChange={(source, target, units) => setManualDependencies(previous => setMatrixWeight(previous, source, target, units))}
-  onRemove={(source, target) => setManualDependencies(previous => updateMatrixDependency(previous, source, target, null))} />
+  onUncertaintyChange={(source, target, percent) => setManualDependencies(previous => setMatrixWeightUncertainty(previous, source, target, percent))}
+  onSensitivityChange={(source, target, category) => setManualDependencies(previous => setMatrixSensitivity(previous, source, target, category))}
+  onRemove={removeDraftRelationship} />
+<ScientificWeightAnalysis relationships={manualDependencies} parameterById={resolvedParameters} models={scientificModels} setModels={setScientificModels}
+  productRecord={productRecord} referenceId={referenceId} storage={storage}
+  savedKpiReferenceName={savedKpiReferenceName} analysedScenarioName={analysedScenarioName}
+  onScenarioStudyCapture={onScenarioStudyCapture ? points => onScenarioStudyCapture(points, JSON.parse(scientificSnapshotKey)) : null}
+  onLatestJointResult={onLatestJointResult ? point => onLatestJointResult(point ? {point, snapshotFingerprint: scientificSnapshotKey, contextKey: jointContextKey} : null) : null}
+  onUseSimulationCase={onUseSimulationCase}
+  onSensitivityChange={(source, target, category) => setManualDependencies(previous => setMatrixSensitivity(previous, source, target, category))} />
       </div>
       </RouteSectionDisclosure>
     </section>

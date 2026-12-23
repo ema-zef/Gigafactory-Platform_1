@@ -230,7 +230,7 @@ export default function App() {
                             <Route
                                 path="/analytics"
                                 element={
-                                    <Analytics />
+                                    <Analytics key={user.id} userId={user.id} />
                                 }
                             />
 

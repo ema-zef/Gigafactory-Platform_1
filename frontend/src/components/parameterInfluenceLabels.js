@@ -5,19 +5,19 @@ export function createInfluenceCallouts(points, shortLabels = false) {
     id: point.id,
     x: point.outgoing,
     y: point.incoming,
-    text: shortLabels ? parameterDisplayCode(point) : point.label,
+    text: shortLabels ? parameterDisplayCode(point).replace(/^((?:IP|P)\d+)\s+\(.+\)$/, "$1") : point.label,
   }));
 }
 
 // Place callout boxes without changing the underlying parameter coordinates.
-export function positionInfluenceLabels(items, xRange, yRange, width = 800, height = 500) {
+export function positionInfluenceLabels(items, xRange, yRange, width = 800, height = 500, scale = 1) {
   const occupied = [];
   return items.map(item => {
     const px = (item.x - xRange[0]) / (xRange[1] - xRange[0]) * width;
     const py = (yRange[1] - item.y) / (yRange[1] - yRange[0]) * height;
-    const boxWidth = Math.min(260, item.text.length * 6.5 + 12), boxHeight = 24;
+    const boxWidth = Math.min(260, item.text.length * 6.5 + 12) * scale, boxHeight = 24 * scale;
     let best;
-    for (const radius of [38, 65, 95, 130, 170, 215, 260]) {
+    for (const radius of [38, 65, 95, 130, 170, 215, 260].map(distance => distance * scale)) {
       for (let angle = 0; angle < 16; angle++) {
         const radians = (angle * 22.5 - 45) * Math.PI / 180;
         const ax = Math.cos(radians) * radius, ay = Math.sin(radians) * radius;
