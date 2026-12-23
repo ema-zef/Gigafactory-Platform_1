@@ -7,6 +7,8 @@ import "./ManufacturingRouteBuilder.css";
 
 import SimulationResultsPanel from "./SimulationResultsPanel";
 import ReferenceKpiComparison from "./ReferenceKpiComparison.jsx";
+import KpiInfluenceStudy from "./KpiInfluenceStudy.jsx";
+import { kpiReferenceKey } from "./kpiInfluenceStudy.js";
 import { buildInterdependencySteps, buildOccurrenceEquipmentParameters } from "./interdependencyMatrix";
 import InterdependencyMatrix from "./InterdependencyMatrix.jsx";
 import ScenarioInfluenceStudy from "./ScenarioInfluenceStudy.jsx";
@@ -1531,6 +1533,7 @@ return (
     onLatestJointResult={scenarioStudy.setLatestJointResult}
 />
 <ScenarioInfluenceStudy controller={scenarioStudy} reference={referenceScenario} />
+<KpiInfluenceStudy key={kpiReferenceKey(referenceScenario)} reference={referenceScenario} result={visibleSimulationResults} scenarioName={sourceScenarioName} busy={pendingKpiResult || simulationRunning || scenarioBusy || scenarioLoading} />
 
 </div>
 

@@ -78,6 +78,24 @@ def run(req, inputs):
         return runner.run(req, object(), inputs=inputs)
 
 class MonteCarloTests(unittest.TestCase):
+    def test_joint_objective_samples_preserve_iteration_alignment(self):
+        req,inputs=fixture(target="cell_capacity_kwh")
+        result=run(req,inputs)
+        uncertainty=result["uncertainty"]
+        draws=uncertainty["kpi_draws"]
+        self.assertEqual(set(draws),{"cost_per_kwh","carbon_per_kwh","energy_per_kwh","machines"})
+        self.assertTrue(all(len(v)==100 for v in draws.values()))
+        for key, values in draws.items():
+            summary=uncertainty["metrics"][key]
+            self.assertAlmostEqual(min(values),summary["min"])
+            self.assertAlmostEqual(max(values),summary["max"])
+            self.assertAlmostEqual(metrics(result)[key],summary["deterministic"])
+        self.assertEqual(draws,run(req,inputs)["uncertainty"]["kpi_draws"])
+        # The deterministic intensity uses manufactured energy, not plant electricity.
+        energy=result["capacity"]["required_good_cells_day"]*result["product"]["cell_capacity_kwh"]
+        self.assertAlmostEqual(metrics(result)["carbon_per_kwh"],result["overall"]["carbon"]["total"]/energy)
+        self.assertAlmostEqual(metrics(result)["energy_per_kwh"],result["overall"]["energy"]["total"]/energy)
+
     def test_scientific_samples_recalculate_real_engine(self):
         req,inputs=fixture()
         original=copy.deepcopy(inputs)
@@ -104,13 +122,20 @@ class MonteCarloTests(unittest.TestCase):
         self.assertAlmostEqual(result['product']['cell_capacity_kwh'],.0118)
         sampler=ScientificCaseSampler(req,inputs['product'],inputs['production'],{int(k):v for k,v in inputs['equipment'].items()})
         rng=random.Random(42 ^ 0xA7C3915D)
-        expected=[]
+        expected={key:[] for key in ('cost_per_kwh','carbon_per_kwh','energy_per_kwh','machines')}
         for _ in range(req.uncertainty.iterations):
             sampled=sampler.draw(rng)
             realization=run(req.model_copy(update={'simulation_case':sampled,'uncertainty':None}),inputs)
-            expected.append(metrics(realization)['cost_per_kwh'])
-        self.assertAlmostEqual(result['uncertainty']['metrics']['cost_per_kwh']['min'],min(expected))
-        self.assertAlmostEqual(result['uncertainty']['metrics']['cost_per_kwh']['max'],max(expected))
+            values=metrics(realization)
+            for key in expected:
+                expected[key].append(values[key])
+        self.assertAlmostEqual(result['uncertainty']['metrics']['cost_per_kwh']['min'],min(expected['cost_per_kwh']))
+        self.assertAlmostEqual(result['uncertainty']['metrics']['cost_per_kwh']['max'],max(expected['cost_per_kwh']))
+        for key, series in expected.items():
+            returned=result['uncertainty']['kpi_draws'][key]
+            self.assertEqual(len(returned),len(series))
+            for actual, wanted in zip(returned,series):
+                self.assertAlmostEqual(actual,wanted)
 
     def test_zero_uncertainty_equals_nominal(self):
         req,inputs=fixture(uncertainty=0)

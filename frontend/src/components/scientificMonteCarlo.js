@@ -115,8 +115,8 @@ export function equipmentScientificOverlap(simulationCase,branch,step,parameter)
 
 const labels = {
   machines:"Number of machines",operators:"Operators",cost_per_cell:"Cost per cell (€)",
-  cost_per_kwh:"Cost per kWh (€/kWh)",energy_per_cell:"Energy per cell (kWh)",
-  carbon_per_cell:"GHG per cell (kg CO₂-eq)",daily_cost:"Daily cost (€)",
+  cost_per_kwh:"Cost per kWh (€/kWh)",energy_per_cell:"Energy per cell (kWh)",energy_per_kwh:"Energy per produced kWh (kWh/kWh)",
+  carbon_per_cell:"GHG per cell (kg CO₂-eq)",carbon_per_kwh:"GHG per produced kWh (kg CO₂-eq/kWh)",daily_cost:"Daily cost (€)",
   daily_energy:"Daily energy (kWh)",daily_carbon:"Daily GHG (kg CO₂-eq)",
 };
 function referenceMetric(result,key) {
@@ -127,6 +127,8 @@ function referenceMetric(result,key) {
   return {machines:numericReference(overall?.machines),operators:numericReference(overall?.operators),
     cost_per_cell:divide(cost,cells),cost_per_kwh:cells>0&&cellCapacity>0?divide(cost,cells*cellCapacity):null,
     energy_per_cell:divide(energy,cells),carbon_per_cell:divide(carbon,cells),
+    energy_per_kwh:cells>0&&cellCapacity>0?divide(energy,cells*cellCapacity):null,
+    carbon_per_kwh:cells>0&&cellCapacity>0?divide(carbon,cells*cellCapacity):null,
     daily_cost:cost,daily_energy:energy,daily_carbon:carbon}[key];
 }
 export function uncertaintyResultRows(result,reference) {

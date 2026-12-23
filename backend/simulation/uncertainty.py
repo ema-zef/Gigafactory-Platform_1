@@ -76,6 +76,8 @@ def metrics(result):
         if not math.isfinite(energy_output) or energy_output <= 0:
             raise ValueError("Produced battery energy must be positive for cost per kWh.")
         result_metrics["cost_per_kwh"] = float(overall["costs"]["total"]) / energy_output
+        result_metrics["energy_per_kwh"] = float(overall["energy"]["total"]) / energy_output
+        result_metrics["carbon_per_kwh"] = float(overall["carbon"]["total"]) / energy_output
     if not all(math.isfinite(float(value)) for value in result_metrics.values()):
         raise ValueError("A KPI is not finite.")
     return {key:float(value) for key,value in result_metrics.items()}
@@ -178,6 +180,11 @@ def run_uncertainty(request, equipment_lookup, baseline, evaluate, equipment_ove
                       "machines": summarize(step_machines[identity], discrete=True),
                       "daily_capacity_per_machine": summarize(step_capacity[identity]),
                       "cost_correlation": correlation(step_samples[identity], distributions["cost_per_cell"])})
+    # Preserve the iteration alignment; marginal quantiles cannot describe a
+    # weighted combination of correlated economic/environmental outcomes.
+    score_fields = ("cost_per_kwh", "carbon_per_kwh", "energy_per_kwh", "machines")
+    kpi_draws = {key: distributions[key] for key in score_fields} if all(
+        key in distributions for key in score_fields) else None
     histograms = {key: histogram(values) for key, values in distributions.items()}
     return {"distribution": "uniform" if mode == "equipment" else "uniform_feasible_scientific_weights",
             "mode":mode, "iterations": options.iterations, "seed": options.seed,
@@ -188,4 +195,5 @@ def run_uncertainty(request, equipment_lookup, baseline, evaluate, equipment_ove
             "metrics": {key: {"deterministic": baseline_metrics[key],
                               **summarize(values, discrete=key in ("machines", "operators"))}
                         for key, values in distributions.items()},
+            "kpi_draws": kpi_draws,
             "histograms": histograms, "cost_histogram": histograms["cost_per_cell"], "steps": steps}
