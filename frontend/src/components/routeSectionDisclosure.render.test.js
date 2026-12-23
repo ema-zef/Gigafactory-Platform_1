@@ -39,7 +39,7 @@ test("route sections render expanded with distinct accessible controls and exist
         for (const [, , id] of toggles) {
             assert.ok(html.includes(`<div id="${id}" class="route-section-content">`));
         }
-        assert.match(html, /Selected process steps/);
+        assert.match(html, /Configured in-house manufacturing steps across Cathode,\s*Anode, and Assembly/);
         for (const step of steps) assert.ok(html.includes(`<code>${step.stepId}</code>`));
         assert.match(html, /Directional Parameter Dependencies/);
         assert.match(html, /Production Configuration Parameters/);

@@ -28,18 +28,34 @@ test('occurrence matrix and contribution editor display independent ratings and 
     assert.match(html, /Contribution weights/);
     assert.match(html, /Scientific weight analysis/);
     assert.match(html, /Assess multiple parameters simultaneously/);
+    // A missing source for a current target must remain reviewable and block analysis.
     const oversized = [...relationships.map((edge,index)=>({...edge,weight:index===4?.1:.2})),{source:"legacy-extra",target:target.value,direction:"increase",weight:.1}];
-    const invalidHtml = renderToString(React.createElement(Matrix,{steps,routeId:"offline-invalid",isLoaded:true,initialRelationships:oversized,storage:{getItem:()=>null,setItem:()=>{}}}));
+    const blockedHtml = renderToString(React.createElement(Matrix,{steps,routeId:"offline-blocked",isLoaded:true,initialRelationships:oversized,storage:{getItem:()=>null,setItem:()=>{}}}));
+    assert.match(blockedHtml,/Scientific analysis paused/);
+    assert.match(blockedHtml,/Review unavailable influences/);
+    assert.match(blockedHtml,/legacy-extra/);
+    assert.match(blockedHtml,/Remove relationship/);
+    assert.doesNotMatch(blockedHtml,/Contribution weight validation/);
+    // Keep the original max-five regression check, using six actually eligible sources.
+    const completeSteps = [...steps, {...steps[0],stepId:"d",position:4}];
+    const extra = buildOccurrenceEquipmentParameters(completeSteps).find(option=>option.stepId==="d");
+    assert.ok(extra);
+    const completeOversized = oversized.map(edge=>edge.source==="legacy-extra"?{...edge,source:extra.value}:edge);
+    const invalidHtml = renderToString(React.createElement(Matrix,{steps:completeSteps,routeId:"offline-invalid",isLoaded:true,initialRelationships:completeOversized,storage:{getItem:()=>null,setItem:()=>{}}}));
     assert.match(invalidHtml,/Contribution weight validation/);
     assert.match(invalidHtml,/Mixing_Speed \(Cathode 1\)<\/th><td>6<\/td><td>100%<\/td>/);
     assert.match(invalidHtml,/Exceeds maximum of 5 influencing parameters/);
     assert.match(invalidHtml,/Inspect target/);
     const historicalTarget='["equipment","Mixing_Speed"]';
     const historical=Array.from({length:8},(_,index)=>({source:`historic-${index}`,target:historicalTarget,direction:"increase"}));
+    const historicalBefore=JSON.stringify(historical);
     const compatibleHtml=renderToString(React.createElement(Matrix,{steps,routeId:"offline-legacy",isLoaded:true,initialRelationships:[...relationships,...historical],storage:{getItem:()=>null,setItem:()=>{}}}));
-    assert.match(compatibleHtml,/Preserved unweighted legacy relationships \(1 target group — not blocking save\)/);
-    assert.match(compatibleHtml,/Mixing_Speed \(Legacy grouped\)<\/th><td>8<\/td><td>Preserved; unweighted/);
-    assert.doesNotMatch(compatibleHtml,/Contribution weight validation/);
+    assert.match(compatibleHtml,/8(?:<!-- -->)? inactive relationship\(s\) hidden/);
+    assert.match(compatibleHtml,/Stored relationships remain unchanged/);
+    assert.match(compatibleHtml,/20% contribution/);
+    assert.doesNotMatch(compatibleHtml,/historic-\d+/);
+    assert.doesNotMatch(compatibleHtml,/Contribution weight validation|Scientific analysis paused/);
+    assert.equal(JSON.stringify(historical),historicalBefore);
     const parameterById = new Map(parameters.map(parameter => [parameter.value, parameter]));
     const editor = renderToString(React.createElement(Editor, { targetOption: target, relationships, parameterById, onUncertaintyChange: () => {}, onSensitivityChange: () => {} }));
     assert.equal((editor.match(/aria-label="Sensitivity for/g) ?? []).length, 5);
@@ -74,27 +90,45 @@ test('response hydrates rendered matrix independently of stale or unavailable st
   const server = await createServer({ cacheDir: "node_modules/.vite-render-tests", server: { middlewareMode: true }, appType: 'custom' });
   try {
     const { default: Matrix } = await server.ssrLoadModule('/src/components/InterdependencyMatrix.jsx');
-    const relationships = [{ source: '["equipment","Mixing_Speed"]', target: '["equipment","Mixing_Temperature"]', direction: 'increase' }];
+    const steps = [{stepId:'new',branch:'cathode',position:1,process:'Mixing',equipmentRecord:{speed:1,temperature:2,interdependency_parameters:{speed:true,temperature:true}}}];
+    const parametersForStep=buildOccurrenceEquipmentParameters(steps);
+    const source=parametersForStep.find(option=>option.parameterName==='speed');
+    const target=parametersForStep.find(option=>option.parameterName==='temperature');
+    assert.ok(source && target);
+    const relationships=[{source:source.value,target:target.value,direction:'increase',weight:1}];
+    const oldStorage=JSON.stringify([{...relationships[0],direction:'decrease'}]);
+    const currentCell=/<td title="Cathode 1 \/ Mixing_Speed → Cathode 1 \/ Mixing_Temperature · 100% contribution"[^>]*>↑<span/;
+    const staleCell=/<td title="Cathode 1 \/ Mixing_Speed → Cathode 1 \/ Mixing_Temperature · 100% contribution"[^>]*>↓<span/;
     for (const storage of [
       { getItem: () => '[]', setItem: () => {} },
+      { getItem: () => oldStorage, setItem: () => {} },
       { getItem: () => { throw new Error('Storage unavailable'); } },
     ]) {
       const html = renderToString(React.createElement(Matrix, {
-        routeId: 'scenario:1', isLoaded: true, storage, initialRelationships: relationships,
-        steps: [{ stepId: 'new', process: 'Mixing', equipmentRecord: { speed: 1, temperature: 2, interdependency_parameters: { speed: true, temperature: true } } }],
+        routeId:'scenario:1',isLoaded:true,storage,initialRelationships:relationships,steps,
       }));
-      assert.match(html, /↑/);
-      assert.doesNotMatch(html, /saved relationship\(s\) reference/);
+      assert.match(html,currentCell);
+      assert.doesNotMatch(html,staleCell);
+      assert.doesNotMatch(html,/inactive relationship\(s\) hidden/);
     }
     const empty = renderToString(React.createElement(Matrix, {
-      routeId: 'scenario:1', isLoaded: true, initialRelationships: [],
-      storage: { getItem: () => JSON.stringify(relationships) },
+      routeId:'scenario:1',isLoaded:true,initialRelationships:[],steps,
+      storage:{getItem:()=>JSON.stringify(relationships)},
     }));
-    assert.doesNotMatch(empty, /saved relationship\(s\) reference/);
+    assert.doesNotMatch(empty,currentCell);
+    assert.doesNotMatch(empty,/100% contribution|inactive relationship\(s\) hidden/);
     const stale = renderToString(React.createElement(Matrix, {
-      routeId: 'scenario:2', isLoaded: true, initialRelationships: relationships,
+      routeId:'scenario:2',isLoaded:true,initialRelationships:relationships,
     }));
-    assert.match(stale, /saved relationship\(s\) reference/);
+    assert.match(stale,/1(?:<!-- -->)? inactive relationship\(s\) hidden/);
+    assert.match(stale,/Stored relationships remain unchanged/);
+    assert.doesNotMatch(stale,currentCell);
+    const legacy = [{source:'["equipment","Mixing_Speed"]',target:'["equipment","Mixing_Temperature"]',direction:'increase'}];
+    const legacyHtml=renderToString(React.createElement(Matrix,{
+      routeId:'scenario:3',isLoaded:true,initialRelationships:legacy,steps,
+    }));
+    assert.match(legacyHtml,/1(?:<!-- -->)? inactive relationship\(s\) hidden/);
+    assert.doesNotMatch(legacyHtml,currentCell);
     const { default: Grid } = await server.ssrLoadModule('/src/components/ParameterDependencyGrid.jsx');
     const parameters = Array.from({length: 14}, (_, i) => ({value: `p${i}`, label: `Parameter ${i}`}));
     const gridHtml = renderToString(React.createElement(Grid, { parameters, relationships: [
